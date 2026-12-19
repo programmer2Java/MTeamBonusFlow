@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'MTeamBonusFlow_v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -11,17 +17,20 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Build both archives
-        run: python3 scripts/build-release.py "$GITHUB_REF_NAME" "$RUNNER_TEMP/mteam-release"
+        run: python3 scripts/build-release.py "$RELEASE_TAG" "$RUNNER_TEMP/mteam-release"
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/mteam-release/*.zip \
-            --verify-tag --title "M-Team 刷魔 ${GITHUB_REF_NAME#MTeamBonusFlow_v}" \
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/mteam-release/*.zip \
+            --verify-tag --title "M-Team 刷魔 ${RELEASE_TAG#MTeamBonusFlow_v}" \
             --notes '手动部署请下载 MTeamBonusFlow-版本号.zip。MoviePilot V3 插件市场会读取 mteambonusflow_v版本号.zip。' \
             --latest
