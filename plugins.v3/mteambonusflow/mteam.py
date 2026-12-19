@@ -129,11 +129,13 @@ class MTeam:
         pages = max(1, int(first["totalPages"]))
         # 从尾页向前轮换，首轮即覆盖老种。
         page = cursor if 2 <= cursor <= pages else pages
-        batch = list(first["data"])
+        recent = [dict(torrent(item, now, self.hr), source="recent") for item in first["data"]]
+        rows = {r["id"]: r for r in recent}
         if page > 1:
-            batch.extend(read(page)["data"])
-        rows = [torrent(item, now, self.hr) for item in batch]
-        return {r["id"]: r for r in rows}, page - 1
+            for item in read(page)["data"]:
+                row = torrent(item, now, self.hr)
+                rows.setdefault(row["id"], dict(row, source="older"))
+        return rows, page - 1
 
     def detail(self, ident):
         return torrent(self.post("torrent/detail", data={"id": ident}), time.time(), self.hr)
@@ -141,9 +143,13 @@ class MTeam:
     def content(self, ident):
         link = self.post("torrent/genDlToken", data={"id": ident})
         for _ in range(3):
+            if self.stop.is_set():
+                raise BonusError("同步已停止")
             if not isinstance(link, str) or urlsplit(link).scheme != "https" or site_root(link) != self.root:
                 raise BonusError("站点返回的种子下载地址无效")
             with self.session.get(link, headers={"User-Agent": self.ua}, timeout=30, allow_redirects=False) as res:
+                if res.status_code == 429:
+                    raise RateLimited(res.headers.get("Retry-After"))
                 if res.is_redirect:
                     link = urljoin(link, res.headers["Location"])
                     continue
