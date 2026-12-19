@@ -1,0 +1,17 @@
+{
+  "MTeamBonusFlow": {
+    "release": true,
+    "name": "M-Team 刷魔",
+    "description": "查看 M-Team 账号时魔与做种贡献，按每 GB 新增时魔选种。",
+    "labels": "刷流,M-Team",
+    "version": "1.0.0",
+    "icon": "https://raw.githubusercontent.com/programmer2Java/MTeamBonusFlow/main/icons/gold.png",
+    "author": "MTeamBonusFlow contributors",
+    "level": 1,
+    "system_version": ">=3.3.7,<4",
+    "history": {
+      "v1.0.0": "支持账号时魔、做种明细、候选预览与自动选种。"
+    },
+    "plugin_readme": "https://raw.githubusercontent.com/programmer2Java/MTeamBonusFlow/main/plugins.v3/mteambonusflow/README.md"
+  }
+}
