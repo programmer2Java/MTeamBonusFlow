@@ -11,6 +11,8 @@ const schedule = ref({})
 const saving = ref(false)
 const advanced = ref(false)
 const loading = ref(false)
+const sizeUnits = ['MiB', 'GiB', 'TiB']
+const unitBytes = { MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4 }
 const modes = [{ title: '每隔 N 分钟', value: 'interval' }, { title: 'Cron', value: 'cron' }]
 const scheduleField = computed(() => form.value.schedule_mode === 'cron' ? 'cron' : 'interval_minutes')
 
@@ -78,6 +80,16 @@ async function save() {
   if (!Number.isInteger(+draft.slots) || draft.slots < 1 || draft.slots > 100) invalid.slots = '请输入 1–100 的整数。'
   if (draft.auto && !draft.downloader) invalid.downloader = '开启自动下载需要选择下载器。'
   if (draft.manual_l && !(Number(draft.manual_l) > 0)) invalid.manual_l = '请输入大于 0 的数值，或留空。'
+  const { min_torrent_size: min, max_torrent_size: max, min_torrent_unit: minUnit, max_torrent_unit: maxUnit } = draft
+  const lower = min == null || min === '' ? null : Number(min) * unitBytes[minUnit]
+  const upper = max == null || max === '' ? null : Number(max) * unitBytes[maxUnit]
+  if (lower !== null && !(lower >= 1 && lower <= Number.MAX_SAFE_INTEGER)) invalid.min_torrent_size = '请输入有效的正数，或留空。'
+  if (upper !== null && !(upper >= 1 && upper <= Number.MAX_SAFE_INTEGER)) invalid.max_torrent_size = '请输入有效的正数，或留空。'
+  if (lower !== null && upper !== null && lower > upper) invalid.max_torrent_size = '最大体积须大于或等于最小体积。'
+  const tags = (draft.qb_tags || '').split(/[,，]/).map(tag => tag.trim()).filter(Boolean)
+  if (tags.length > 20 || tags.some(tag => tag.length > 64 || /^MTeamBonusFlow-/i.test(tag))) {
+    invalid.qb_tags = '最多 20 个标签，每个最多 64 字符。MTeamBonusFlow- 为保留前缀。'
+  }
   errors.value = invalid
   if (invalid.manual_l) advanced.value = true
   if (Object.keys(invalid).length) return
@@ -111,6 +123,8 @@ const nextTime = computed(() => schedule.value.next_run?.replace('T', ' ').slice
             <VSelect v-model="form.downloader" :items="options.downloaders" label="下载器" variant="outlined"
               hint="使用下载器的默认保存目录" persistent-hint :error-messages="errors.downloader" clearable />
           </div>
+          <VTextField v-model="form.qb_tags" label="默认 qB 标签" variant="outlined"
+            hint="多个标签用逗号分隔，手动添加时可以修改" persistent-hint :error-messages="errors.qb_tags" />
         </section>
 
         <section class="mtb-config__section">
@@ -120,7 +134,19 @@ const nextTime = computed(() => schedule.value.next_run?.replace('T', ' ').slice
               variant="outlined" :error-messages="errors.budget" hide-details="auto" />
             <VTextField v-model.number="form.slots" type="number" label="下载器并发上限"
               variant="outlined" :error-messages="errors.slots" hide-details="auto" />
-            <VSwitch v-model="form.free_only" color="primary" label="仅下载免费种" hide-details />
+            <div class="mtb-config__size">
+              <VTextField v-model="form.min_torrent_size" type="number" label="单种最小体积"
+                variant="outlined" placeholder="不限" :error-messages="errors.min_torrent_size" hide-details="auto" />
+              <VSelect v-model="form.min_torrent_unit" :items="sizeUnits" aria-label="最小体积单位"
+                variant="outlined" hide-details />
+            </div>
+            <div class="mtb-config__size">
+              <VTextField v-model="form.max_torrent_size" type="number" label="单种最大体积"
+                variant="outlined" placeholder="不限" :error-messages="errors.max_torrent_size" hide-details="auto" />
+              <VSelect v-model="form.max_torrent_unit" :items="sizeUnits" aria-label="最大体积单位"
+                variant="outlined" hide-details />
+            </div>
+            <VSwitch v-model="form.free_only" color="primary" label="自动下载仅选免费种" hide-details />
             <VSwitch v-model="form.allow_hr" color="primary" label="允许 H&amp;R 种子" hide-details />
           </div>
           <details :open="advanced" class="mtb-config__advanced" @toggle="advanced = $event.target.open">
@@ -167,6 +193,7 @@ const nextTime = computed(() => schedule.value.next_run?.replace('T', ' ').slice
 }
 .mtb-config__section h3 { font-size: 1rem; font-weight: 650; margin: 0; }
 .mtb-config__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; align-items: start; }
+.mtb-config__size { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px; }
 .mtb-config__advanced { padding: 4px 0; }
 .mtb-config__advanced summary { cursor: pointer; width: fit-content; }
 .mtb-config__advanced[open] summary { margin-bottom: 16px; }

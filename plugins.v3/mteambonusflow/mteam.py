@@ -1,5 +1,6 @@
 """仅与所选 M-Team 站点交互。可持久化的种子行不包含凭据或下载地址。"""
 
+import re
 import time
 from datetime import datetime
 from urllib.parse import urljoin, urlsplit
@@ -17,8 +18,16 @@ class RateLimited(BonusError):
 
 
 def site_root(url):
-    host = urlsplit(url if "://" in url else f"//{url}").hostname or ""
+    try:
+        host = urlsplit(url if "://" in url else f"//{url}").hostname or ""
+    except ValueError:
+        return None
     return next((d for d in ("m-team.cc", "m-team.io") if host == d or host.endswith("." + d)), None)
+
+
+def normalized_hash(value):
+    value = str(value or "").lower().strip()
+    return value if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value) and any(c != "0" for c in value) else None
 
 
 def timestamp(value):
@@ -58,6 +67,7 @@ def torrent(row, now, site_hr=False):
     )
     seeders = number(status.get("seeders"))
     return {"id": ident, "title": str(row.get("name") or ident), "size": int(row.get("size") or 0),
+            "info_hash": normalized_hash(row.get("infoHash")) or normalized_hash(row.get("hash")),
             "seeders": int(seeders) if seeders is not None and seeders >= 0 else None,
             "created": timestamp(row.get("createdDate")), "free": free,
             "hr": any(str(flag).lower() not in ("", "0", "false", "none", "no") for flag in

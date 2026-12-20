@@ -88,9 +88,9 @@ class Downloader:
             raise BonusError("无法读取下载器默认目录的剩余空间")
         return int(free)
 
-    def add(self, content, tag):
+    def add(self, content, tag, extra_tags=()):
         if self.qb:
-            result = self.client.add_torrent(content=content, tag=[tag])
+            result = self.client.add_torrent(content=content, tag=[tag, *extra_tags])
             return result[0] if isinstance(result, tuple) else bool(result)
         return bool(self.client.add_torrent(content=content, labels=[tag]))
 

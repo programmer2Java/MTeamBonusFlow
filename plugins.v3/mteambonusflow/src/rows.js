@@ -3,6 +3,18 @@ const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base'
 export const formatNumber = (value, digits = 3) => value == null ? '—' :
   Number(value).toLocaleString('zh-CN', { maximumFractionDigits: digits })
 
+export function formatBytes(value) {
+  if (!Number.isFinite(value) || value < 0) return '—'
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB']
+  let index = 0
+  let scaled = value
+  while (scaled >= 1024 && index < units.length - 1) {
+    scaled /= 1024
+    index++
+  }
+  return `${formatNumber(scaled, index ? 2 : 0)} ${units[index]}`
+}
+
 export function sortedRows(rows, key, descending) {
   return [...rows].sort((a, b) => {
     const left = a[key]

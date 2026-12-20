@@ -85,13 +85,14 @@ def runtime(monkeypatch):
     api.candidates.return_value = ({"1": row(1), "2": row(2), "3": dict(row(3), hr=True),
                                    "4": dict(row(4), free=False), "5": row(5, seeders=0)}, 6)
     client = Mock()
+    client.qb = True
     live = {}
     client.inventory.side_effect = lambda: live.copy()
     client.free_bytes.return_value = 10*GIB
     api.detail.side_effect = row
     api.content.side_effect = lambda ident: ident
-    def add(ident, tag):
-        live[ident] = GIB, 0.5, {tag}
+    def add(ident, tag, extra_tags=()):
+        live[ident] = GIB, 0.5, {tag, *extra_tags}
         return True
     client.add.side_effect = add
     monkeypatch.setattr(plugin, "SitesHelper", lambda: Mock(get_indexers=lambda: [site]))
@@ -113,7 +114,7 @@ def test_refresh_schedule_and_restart(runtime):
     p = make()
     preview = p.refresh()
     assert preview["hourly"] == 19.999 and preview["balance"] == 1234.56
-    assert preview["eligible"] == 2 and preview["seeds"][0]["gain"] > 0
+    assert preview["eligible"] == 3 and preview["seeds"][0]["gain"] > 0
     client.add.assert_not_called()
     p.scheduled()
     assert client.add.call_count == 1
@@ -203,7 +204,7 @@ def test_manual_batch_with_auto_disabled_and_expired_promotion(runtime):
     make, api, client, _ = runtime
     p = make(auto=False)
     preview = p.refresh()
-    assert len(preview["candidates"]) == 2 and len(preview["ranked"]) == 1
+    assert len(preview["candidates"]) == 3 and len(preview["ranked"]) == 1
     client.add.assert_not_called()
     p.scheduled()
     client.add.assert_not_called()
@@ -214,7 +215,7 @@ def test_manual_batch_with_auto_disabled_and_expired_promotion(runtime):
     assert "免费" in results[0]["reason"]
     assert client.add.call_count == 1
     assert p.status()["pending"][0]["id"] == "2"
-    assert [r["id"] for r in p.status()["candidates"]] == ["1"]
+    assert [r["id"] for r in p.status()["candidates"]] == ["1", "4"]
 
 
 def test_manual_busy_stale_and_downloader_limits(runtime):
@@ -249,8 +250,8 @@ def test_cron_schedule_and_existing_interval_defaults(runtime):
     assert make(interval_minutes=12).get_service()[0]["trigger"].interval.total_seconds() == 720
 
 
-def test_remove_owned_torrent_then_manual_readd(runtime, monkeypatch):
-    make, _, client, live = runtime
+def test_remove_verified_seeding_torrent_then_manual_readd(runtime):
+    make, api, client, live = runtime
     p = make()
     p.scheduled()
     ident = next(iter(live))
@@ -261,23 +262,28 @@ def test_remove_owned_torrent_then_manual_readd(runtime, monkeypatch):
     order = p.get_data(key)[ident]
     p.save_data(key, {ident: dict(order, hash=torrent_hash)})
     live[torrent_hash] = live.pop(ident)
-    tasks = {torrent_hash: {"name": "任务", "tags": f"{tag},收藏", "state": "uploading"},
-             outsider: {"name": "别人的任务", "tags": tag, "state": "uploading"}}
+    api.seeding.return_value = {ident: row(ident), "9": row(9)}
+    p.refresh()
+    tasks = {torrent_hash: {"name": "任务", "tags": f"{tag},收藏", "state": "uploading", "size": GIB},
+             outsider: {"name": "别人的任务", "tags": tag, "state": "uploading", "size": GIB}}
     client.qb_tasks.side_effect = lambda: copy.deepcopy(tasks)
     def remove(hash_string, files):
         tasks.pop(hash_string)
         live.pop(hash_string)
         return True
     client.remove.side_effect = remove
-    listing = p.qb_torrents()
-    assert listing["rows"][0]["tags"] == sorted([tag, "收藏"])
-    assert not listing["rows"][1]["deletable"]
-    with pytest.raises(HTTPException, match="只能移除"):
-        p.remove_qb_torrent(plugin.QBRemoval(revision=listing["revision"], torrent_hash=outsider))
+    listing = p.seed_qb_tasks()
+    assert listing["rows"][ident]["tags"] == sorted([tag, "收藏"])
+    assert not listing["rows"]["9"].get("deletable")
+    with pytest.raises(HTTPException, match="哈希尚未核验"):
+        p.remove_qb_torrent(plugin.QBRemoval(revision=listing["revision"], id=ident, torrent_hash=outsider))
     with pytest.raises(HTTPException, match="单独确认"):
-        p.remove_qb_torrent(plugin.QBRemoval(revision=listing["revision"], torrent_hash=torrent_hash, delete_files=True))
-    assert p.remove_qb_torrent(plugin.QBRemoval(revision=listing["revision"], torrent_hash=torrent_hash))["state"] == "removed"
+        p.remove_qb_torrent(plugin.QBRemoval(revision=listing["revision"], id=ident, torrent_hash=torrent_hash,
+                                            delete_files=True))
+    assert p.remove_qb_torrent(plugin.QBRemoval(revision=listing["revision"], id=ident,
+                                               torrent_hash=torrent_hash))["state"] == "removed"
     client.remove.assert_called_once_with(torrent_hash, False)
+    api.seeding.return_value = {"9": row(9)}
     p.scheduled()
     assert client.add.call_count == 2 and client.add.call_args.args[0] != ident
     assert p.get_data(p._removed_key("7"))[ident]
@@ -304,3 +310,73 @@ def test_shared_qb_paths_and_unknown_files_block_delete_data():
         client.require_exclusive_files("a", tasks)
     client.client.get_files.side_effect = [[{"name": "A.mkv"}], [{"name": "B.mkv"}]]
     client.require_exclusive_files("a", tasks)
+
+
+def test_paid_candidates_require_confirmation_and_forward_selected_qb_tags(runtime):
+    make, api, client, live = runtime
+    p = make(auto=False, qb_tags="默认")
+    api.detail.side_effect = lambda ident: dict(row(ident), free=ident not in {"1", "4"})
+    preview = p.refresh()
+    assert {r["id"]: r["free"] for r in preview["candidates"]} == {"1": True, "2": True, "4": False}
+    assert all(r["free"] for r in preview["ranked"])
+    request = plugin.CandidateSelection(revision=preview["revision"], ids=["4"])
+    assert p.add_candidates(request)["results"][0]["reason"] == "非免费种子需要确认"
+    client.add.assert_not_called()
+    request = plugin.CandidateSelection(revision=p.status()["revision"], ids=["1", "4"],
+                                        allow_paid=True, qb_tags="精选，测试,精选")
+    results = p.add_candidates(request)["results"]
+    assert [r["state"] for r in results] == ["skipped", "added"]
+    assert "免费已过期" in results[0]["reason"]
+    assert live["4"][2] == {"MTeamBonusFlow-7", "精选", "测试"}
+
+
+def test_auto_uses_default_tags_and_checks_size_at_insertion(runtime):
+    make, api, client, live = runtime
+    p = make(qb_tags="刷魔", min_torrent_size=512, max_torrent_size=1)
+    api.candidates.return_value = ({"1": row(1, size=GIB//4), "2": row(2), "4": row(4, size=2 * GIB)}, 6)
+    preview = p.refresh()
+    assert [r["id"] for r in preview["candidates"]] == ["2"]
+    assert preview["rejected"]["超过单种体积上限"] == 1
+    assert preview["rejected"]["小于单种体积下限"] == 1
+    api.detail.side_effect = lambda ident: row(ident, size=2*GIB)
+    p.scheduled()
+    client.add.assert_not_called()
+    assert p.status()["last_results"][0]["reason"] == "超过单种体积上限"
+    api.detail.side_effect = row
+    p.scheduled()
+    assert live["2"][2] == {"MTeamBonusFlow-7", "刷魔"}
+
+
+def test_seed_hash_before_removal_of_historical_torrent(runtime):
+    make, api, client, _ = runtime
+    p = make(auto=False)
+    old = row(9)
+    tracker_hash = "a" * 40
+    tasks = {tracker_hash: {"name": old["title"], "tags": "旧种,收藏", "total_size": GIB,
+                            "tracker": "https://tracker.m-team.cc/announce"}}
+    client.qb_tasks.side_effect = lambda: dict(tasks)
+    p.refresh()
+    listing = p.seed_qb_tasks()
+    assert listing["rows"]["9"]["tags"] == ["收藏", "旧种"]
+    assert not listing["rows"]["9"]["matched"]
+    payload = plugin.QBRemoval(revision=listing["revision"], id="9", torrent_hash=tracker_hash)
+    with pytest.raises(HTTPException, match="哈希尚未核验"):
+        p.remove_qb_torrent(payload)
+    api.content.side_effect = lambda _: tracker_hash
+    assert p.match_qb_seed(plugin.SeedSelection(revision=listing["revision"], id="9"))["matched"]
+    assert p.seed_qb_tasks()["rows"]["9"]["deletable"]
+    client.remove.side_effect = lambda h, _: bool(tasks.pop(h))
+    assert p.remove_qb_torrent(payload)["state"] == "removed"
+    assert p.get_data(p._removed_key("7"))["9"]
+
+
+def test_public_site_hash_identifies_qb_even_after_rename(runtime):
+    make, api, client, _ = runtime
+    p = make(auto=False)
+    h = "be" * 20
+    api.seeding.return_value = {"9": dict(row(9), info_hash=h.upper())}
+    p.refresh()
+    client.qb_tasks.return_value = {h: {"name": "重命名", "tags": "旧种", "total_size": GIB, "size": GIB//2}}
+    assert p.seed_qb_tasks()["rows"]["9"]["deletable"]
+    client.qb_tasks.return_value[h]["total_size"] = 2*GIB
+    assert "9" not in p.seed_qb_tasks()["rows"]

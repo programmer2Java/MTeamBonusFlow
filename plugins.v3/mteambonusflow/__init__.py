@@ -21,21 +21,32 @@ from app.sdk.services import DownloaderHelper
 
 from .bonus import BonusError, Formula, GIB, number, rank
 from .downloader import Downloader, identify
-from .mteam import MTeam, RateLimited, site_root
+from .filters import qb_tags, size_limits
+from .mteam import MTeam, RateLimited, normalized_hash, site_root
 from .schedule import next_run, schedule_trigger
 
 DEFAULTS = dict(enabled=False, auto=False, free_only=True, allow_hr=False,
                 site="", downloader="", budget=100, slots=2, manual_l=None,
-                schedule_mode="interval", interval_minutes=5, cron="")
+                schedule_mode="interval", interval_minutes=5, cron="", qb_tags="",
+                min_torrent_size=None, min_torrent_unit="MiB", max_torrent_size=None, max_torrent_unit="GiB")
+
+
+TorrentID = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,30}$")]
 
 
 class CandidateSelection(BaseModel):
     revision: str
-    ids: list[Annotated[str, StringConstraints(pattern=r"^[0-9]{1,30}$")]] = Field(min_length=1, max_length=200)
+    ids: list[TorrentID] = Field(min_length=1, max_length=200)
+    allow_paid: StrictBool = False
+    qb_tags: str | None = Field(default=None, max_length=2000)
 
 
-class QBRemoval(BaseModel):
+class SeedSelection(BaseModel):
     revision: str
+    id: TorrentID
+
+
+class QBRemoval(SeedSelection):
     torrent_hash: Annotated[str, StringConstraints(pattern=r"^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$")]
     delete_files: StrictBool = False
     confirm_files: StrictBool = False
@@ -60,7 +71,7 @@ class MTeamBonusFlow(_PluginBase):
     plugin_name = "M-Team 刷魔"
     plugin_desc = "查看 M-Team 账号时魔与做种贡献，按每 GB 新增时魔选种。"
     plugin_icon = "gold.png"
-    plugin_version = "1.1.0"
+    plugin_version = "1.2.0"
     plugin_author = "MTeamBonusFlow contributors"
     author_url = "https://github.com/programmer2Java"
     plugin_config_prefix = "mteambonusflow_"
@@ -123,8 +134,9 @@ class MTeamBonusFlow(_PluginBase):
             ("refresh", self.refresh, "POST", "立即同步并预览"),
             ("schedule-preview", self.schedule_preview, "POST", "验证配置并预览下一次运行"),
             ("candidates/add", self.add_candidates, "POST", "手动提交选中的候选种子"),
-            ("qb-torrents", self.qb_torrents, "GET", "读取所选 qB 下载器的任务"),
-            ("qb-torrents/remove", self.remove_qb_torrent, "POST", "移除本插件托管的 qB 任务")]]
+            ("seeds/qb", self.seed_qb_tasks, "GET", "读取当前做种的 qB 标签"),
+            ("seeds/qb/match", self.match_qb_seed, "POST", "核对历史做种的站点哈希"),
+            ("seeds/qb/remove", self.remove_qb_torrent, "POST", "移除已核验的当前做种任务")]]
 
     def schedule_preview(self, payload: SchedulePreview):
         try:
@@ -153,7 +165,7 @@ class MTeamBonusFlow(_PluginBase):
         revision = snapshot.get("revision") if snapshot.pop("config_revision", None) == self._revision else None
         return {**snapshot, "revision": revision, "enabled": self.get_state(),
                 "auto": self._cfg["auto"], "busy": self._lock.locked(), "downloader": self._cfg["downloader"],
-                "schedule_error": self._schedule_error, "timezone": settings.TZ,
+                "schedule_error": self._schedule_error, "timezone": settings.TZ, "default_qb_tags": self._cfg["qb_tags"],
                 "next_run": next_run(self._schedule) if self.get_state() and self._schedule else None}
 
     def scheduled(self):
@@ -208,7 +220,8 @@ class MTeamBonusFlow(_PluginBase):
             seeds = api.seeding(uid, now)
             snapshot = {"uid": uid, "hourly": hourly, "balance": balance, "seeds": list(seeds.values()),
                         "synced": datetime.now(timezone.utc).isoformat(), "ranked": [], "pending": [],
-                        "cursor": snapshot.get("cursor", 0), "error": "", "candidates": []}
+                        "cursor": snapshot.get("cursor", 0), "error": "", "candidates": [],
+                        "seed_config_revision": self._revision}
             self._evaluate(api, uid, params, seeds, snapshot, now, submit, selection, cached, results)
         except HTTPException:
             raise
@@ -239,71 +252,150 @@ class MTeamBonusFlow(_PluginBase):
     def _result(ident, row, state, reason=""):
         return {"id": ident, "title": row["title"] if row else ident, "state": state, "reason": reason}
 
-    def qb_torrents(self):
-        """返回所选 qB 下载器的任务及经过托管记录核对的操作权限。"""
-        with self._lock:
-            try:
-                name = self._cfg["downloader"]
-                client = Downloader(name)
-                tasks = client.qb_tasks()
-                snap = self.get_data(self._key()) or {}
-                uid = snap.get("uid")
-                orders = (self.get_data(self._ledger(uid)) or {}) if uid else {}
-                owned = {order["hash"]: order for order in orders.values()}
-                rows = []
-                for torrent_hash, task in tasks.items():
-                    tags = sorted(self._qb_tags(task), key=str.casefold)
-                    order = owned.get(torrent_hash) if f"MTeamBonusFlow-{uid}" in tags else None
-                    rows.append({"hash": torrent_hash, "title": str(task.get("name") or torrent_hash),
-                                 "size": task.get("size") or 0, "progress": task.get("progress") or 0,
-                                 "state": str(task.get("state") or ""), "category": task.get("category") or "",
-                                 "tags": tags, "deletable": self.get_state() and order is not None,
-                                 "hr": bool(order and order.get("hr"))})
-                return {"downloader": name, "revision": self._revision, "rows": rows}
-            except BonusError as exc:
-                return {"error": str(exc), "rows": []}
-            except Exception as exc:
-                return {"error": f"读取 qB 任务失败（{type(exc).__name__}）", "rows": []}
+    def _link_key(self, uid):
+        return f"seed_hashes_{self._cfg['site']}_{uid}"
+
+    @staticmethod
+    def _seed_hash(seed, orders, verified):
+        ident = seed["id"]
+        checked = verified.get(ident, {})
+        cached = checked.get("hash") if checked.get("size") == seed["size"] else None
+        return (normalized_hash(seed.get("info_hash")) or normalized_hash(orders.get(ident, {}).get("hash"))
+                or normalized_hash(cached))
+
+    @staticmethod
+    def _matches_task(seed, task):
+        return bool(task and (task.get("total_size") or task.get("size")) == seed["size"])
 
     @staticmethod
     def _qb_tags(task):
         return {tag.strip() for tag in (task.get("tags") or "").split(",") if tag.strip()}
 
-    def remove_qb_torrent(self, payload: QBRemoval):
-        """逐个验证插件记录和当前 qB 标签后执行删除。"""
+    def seed_qb_tasks(self):
+        """从配置的 qB 中投影做种行，哈希未核验时只显示待核对的标签。"""
         if not self._lock.acquire(blocking=False):
-            raise HTTPException(409, "插件正在处理其他任务，请稍后重试")
+            return {"busy": True}
         try:
-            if not self.get_state() or self._revision != payload.revision:
-                raise HTTPException(409, "插件配置已变化，请重新加载 qB 任务")
-            if payload.delete_files and not payload.confirm_files:
-                raise HTTPException(422, "请单独确认删除下载文件")
+            name = self._cfg["downloader"]
+            if not name:
+                return {"rows": {}}
+            client = Downloader(name)
+            if not client.qb:
+                return {"rows": {}}
+            tasks = client.qb_tasks()
             snap = self.get_data(self._key()) or {}
             uid = snap.get("uid")
             if not uid:
-                raise HTTPException(409, "请先同步 M-Team 账号")
+                return {"qb": True, "rows": {}}
+            orders = self.get_data(self._ledger(uid)) or {}
+            verified = self.get_data(self._link_key(uid)) or {}
+            hints = {}
+            for task in tasks.values():
+                if site_root(str(task.get("tracker") or "")):
+                    key = (task.get("name"), task.get("total_size") or task.get("size"))
+                    hints.setdefault(key, []).append(task)
+            valid = self.get_state() and snap.get("seed_config_revision") == self._revision
+            rows = {}
+            for seed in snap.get("seeds", []):
+                torrent_hash = self._seed_hash(seed, orders, verified)
+                task = tasks.get(torrent_hash)
+                if self._matches_task(seed, task):
+                    rows[seed["id"]] = {"hash": torrent_hash, "tags": sorted(self._qb_tags(task)),
+                                         "deletable": valid, "matched": True,
+                                         "hr": bool(seed.get("hr") or orders.get(seed["id"], {}).get("hr"))}
+                elif not torrent_hash:
+                    possible = hints.get((seed["title"], seed["size"]), [])
+                    tags = sorted(self._qb_tags(possible[0])) if len(possible) == 1 else []
+                    rows[seed["id"]] = {"tags": tags, "matched": False, "can_match": valid}
+            return {"downloader": name, "revision": self._revision, "qb": True, "rows": rows}
+        except BonusError as exc:
+            return {"error": str(exc), "rows": {}}
+        except Exception as exc:
+            return {"error": f"读取做种标签失败（{type(exc).__name__}）", "rows": {}}
+        finally:
+            self._lock.release()
+
+    def _selected_seed(self, payload):
+        if not self.get_state() or self._revision != payload.revision:
+            raise HTTPException(409, "插件配置已变化，请重新同步")
+        snapshot = self.get_data(self._key()) or {}
+        if snapshot.get("seed_config_revision") != self._revision or not snapshot.get("uid"):
+            raise HTTPException(409, "请先同步当前 M-Team 账号")
+        seed = next((row for row in snapshot.get("seeds", []) if row["id"] == payload.id), None)
+        if seed is None:
+            raise HTTPException(409, "该种子已不在当前做种列表")
+        return snapshot, seed
+
+    def match_qb_seed(self, payload: SeedSelection):
+        """用站点的种子文件核对缺少哈希的历史 qB 任务。"""
+        if not self._lock.acquire(blocking=False):
+            raise HTTPException(409, "插件正在处理其他任务，请稍后重试")
+        api = None
+        try:
+            snap, seed = self._selected_seed(payload)
+            if time.time() < snap.get("retry_after", 0):
+                raise HTTPException(429, "站点仍在限流退避，请稍后再试")
+            client = Downloader(self._cfg["downloader"])
+            if not client.qb_tasks():
+                raise BonusError("当前 qB 下载器没有任务")
+            api = self._open_site()
+            uid = str(int(api.post("member/profile")["id"]))
+            if uid != snap["uid"]:
+                raise HTTPException(409, "M-Team 账号已变化，请重新同步")
+            torrent_hash = identify(api.content(seed["id"]), seed["size"])
+            if not self._matches_task(seed, client.qb_tasks().get(torrent_hash)):
+                raise BonusError("选定的 qB 下载器中未找到对应的哈希")
+            links = self.get_data(self._link_key(uid)) or {}
+            links[seed["id"]] = {"hash": torrent_hash, "size": seed["size"]}
+            self.save_data(self._link_key(uid), links)
+            return {"matched": True}
+        except RateLimited as exc:
+            snap["retry_after"] = time.time() + exc.seconds
+            self.save_data(self._key(), snap)
+            raise HTTPException(429, str(exc)) from exc
+        except BonusError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(502, f"核对失败（{type(exc).__name__}）") from exc
+        finally:
+            try:
+                if api:
+                    api.session.close()
+            finally:
+                self._lock.release()
+
+    def remove_qb_torrent(self, payload: QBRemoval):
+        """按站点种子 ID 与已核对的哈希定位 qB 任务。"""
+        if not self._lock.acquire(blocking=False):
+            raise HTTPException(409, "插件正在处理其他任务，请稍后重试")
+        try:
+            snap, seed = self._selected_seed(payload)
+            if payload.delete_files and not payload.confirm_files:
+                raise HTTPException(422, "请单独确认删除下载文件")
+            uid = snap["uid"]
             ledger = self._ledger(uid)
             orders = self.get_data(ledger) or {}
             torrent_hash = payload.torrent_hash.lower()
-            ident = next((ident for ident, order in orders.items() if order["hash"] == torrent_hash), None)
+            ident = seed["id"]
+            verified = self.get_data(self._link_key(uid)) or {}
+            if torrent_hash != self._seed_hash(seed, orders, verified):
+                raise HTTPException(403, "该任务的站点哈希尚未核验")
             client = Downloader(self._cfg["downloader"])
             tasks = client.qb_tasks()
-            task = tasks.get(torrent_hash)
-            if not ident or not task or f"MTeamBonusFlow-{uid}" not in self._qb_tags(task):
-                raise HTTPException(403, "只能移除本插件添加且仍带有托管标签的任务")
+            if not self._matches_task(seed, tasks.get(torrent_hash)):
+                raise HTTPException(409, "qB 任务已移除或体积不符，请刷新")
             if payload.delete_files:
                 client.require_exclusive_files(torrent_hash, tasks)
-                # 共享路径检查可能需要多次 RPC。任务集变化时重新确认。
                 current = client.qb_tasks()
                 fields = ("save_path", "download_path", "content_path", "category", "name")
                 if set(current) != set(tasks) or any(
                         tuple(current[h].get(key) for key in fields) != tuple(t.get(key) for key in fields)
                         or str(current[h].get("state")).lower() == "moving" for h, t in tasks.items()):
                     raise BonusError("qB 任务或文件位置已变化，请刷新后重试")
-                if f"MTeamBonusFlow-{uid}" not in self._qb_tags(current[torrent_hash]):
-                    raise HTTPException(403, "任务的托管标签已变化")
             if not self.get_state():
-                raise HTTPException(409, "插件配置已变化，请重新加载 qB 任务")
+                raise HTTPException(409, "插件配置已变化，请重新同步")
             removed = self.get_data(self._removed_key(uid)) or {}
             removed[ident] = True
             self.save_data(self._removed_key(uid), removed)
@@ -311,8 +403,9 @@ class MTeamBonusFlow(_PluginBase):
                 raise BonusError("qB 未确认移除请求，请刷新任务状态")
             for _ in range(4):
                 if torrent_hash not in client.qb_tasks():
-                    del orders[ident]
-                    self.save_data(ledger, orders)
+                    if orders.get(ident, {}).get("hash") == torrent_hash:
+                        del orders[ident]
+                        self.save_data(ledger, orders)
                     snap["pending"] = [row for row in snap.get("pending", []) if row["id"] != ident]
                     self.save_data(self._key(), snap)
                     return {"state": "removed"}
@@ -363,6 +456,11 @@ class MTeamBonusFlow(_PluginBase):
         if selection and not cfg["downloader"]:
             raise BonusError("请先在插件配置中选择下载器")
         client = Downloader(cfg["downloader"]) if cfg["downloader"] else None
+        limits = size_limits(cfg)
+        is_qb = bool(client and client.qb is True)
+        snapshot["qb"] = is_qb
+        tag_input = selection.qb_tags if selection and selection.qb_tags is not None else cfg["qb_tags"]
+        tags = qb_tags(tag_input or "") if is_qb else []
         inventory = client.inventory() if client else {}
         known = {i: h for i, h in known.items() if h in inventory}
         if client:
@@ -386,7 +484,7 @@ class MTeamBonusFlow(_PluginBase):
         rejected = Counter()
         eligible = {}
         for ident, row in candidates.items():
-            reason = self._filter_reason(row)
+            reason = self._filter_reason(row, limits)
             if ident in seeds or ident in orders or ident in known:
                 reason = "已在做种或下载器中"
             weight = formula.weight(row, now, joining=True)
@@ -399,7 +497,8 @@ class MTeamBonusFlow(_PluginBase):
             eligible[ident] = dict(row, weight=weight, gain=gain, density=gain / (row["size"] / GIB),
                                    manually_removed=ident in removed)
 
-        auto_pool = [row for ident, row in eligible.items() if ident not in removed]
+        auto_pool = [row for ident, row in eligible.items() if ident not in removed
+                     and (row["free"] or not cfg["free_only"])]
         picks = rank(auto_pool, formula, total, n, available, slots)
         snapshot.update(candidates=list(eligible.values()), ranked=picks, revision=uuid4().hex,
                         config_revision=self._revision, scanned=len(candidates), eligible=len(eligible),
@@ -418,6 +517,9 @@ class MTeamBonusFlow(_PluginBase):
                 break
             state, reason = "skipped", ""
             try:
+                allow_paid = (selection.allow_paid and not row["free"]) if selection else not cfg["free_only"]
+                if not row["free"] and not allow_paid:
+                    raise BonusError("非免费种子需要确认")
                 live = client.inventory()
                 available, slots = self._capacity(client, live, orders, tag, budget_bytes, limit)
                 if slots == 0:
@@ -425,7 +527,9 @@ class MTeamBonusFlow(_PluginBase):
                 if row["size"] > available:
                     raise BonusError("磁盘剩余空间或插件预算不足")
                 detail = api.detail(ident)
-                reason = self._filter_reason(detail)
+                reason = self._filter_reason(detail, limits)
+                if not detail["free"] and not allow_paid:
+                    reason = "免费已过期或非免费状态未确认"
                 weight = formula.weight(detail, time.time(), joining=True)
                 if reason or detail["id"] != ident or detail["size"] != row["size"] or weight is None:
                     raise BonusError(reason or "站点种子信息已变化")
@@ -452,7 +556,8 @@ class MTeamBonusFlow(_PluginBase):
                 available -= detail["size"]
                 slots -= 1
                 state = "failed"
-                if not client.add(content, tag):
+                accepted = client.add(content, tag, extra_tags=tags) if tags else client.add(content, tag)
+                if not accepted:
                     raise BonusError("下载器尚未确认接单，请刷新检查")
                 snapshot["pending"][-1]["progress"] = 0
                 if ident in removed:
@@ -477,11 +582,14 @@ class MTeamBonusFlow(_PluginBase):
         snapshot["available_slots"] = slots
         snapshot["last_results"] = list(results.values())
 
-    def _filter_reason(self, row):
+    def _filter_reason(self, row, limits):
+        minimum, maximum = limits
         if not row["seeders"]:
             return "当前无人做种" if row["seeders"] == 0 else "缺少做种人数"
-        if self._cfg["free_only"] and not row["free"]:
-            return "非免费或免费已过期"
+        if minimum is not None and row["size"] < minimum:
+            return "小于单种体积下限"
+        if maximum is not None and row["size"] > maximum:
+            return "超过单种体积上限"
         if row["hr"] and not self._cfg["allow_hr"]:
             return "H&R 未允许"
         return ""
