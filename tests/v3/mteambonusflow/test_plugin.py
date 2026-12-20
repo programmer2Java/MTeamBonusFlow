@@ -353,16 +353,17 @@ def test_seed_hash_before_removal_of_historical_torrent(runtime):
     old = row(9)
     tracker_hash = "a" * 40
     tasks = {tracker_hash: {"name": old["title"], "tags": "旧种,收藏", "total_size": GIB,
-                            "tracker": "https://tracker.m-team.cc/announce"}}
+                            "tracker": ""}}
     client.qb_tasks.side_effect = lambda: dict(tasks)
     p.refresh()
     listing = p.seed_qb_tasks()
     assert listing["rows"]["9"]["tags"] == ["收藏", "旧种"]
+    assert listing["rows"]["9"]["hint"]
     assert not listing["rows"]["9"]["matched"]
     payload = plugin.QBRemoval(revision=listing["revision"], id="9", torrent_hash=tracker_hash)
     with pytest.raises(HTTPException, match="哈希尚未核验"):
         p.remove_qb_torrent(payload)
-    api.content.side_effect = lambda _: tracker_hash
+    api.content.side_effect = lambda _, **kwargs: {tracker_hash}
     assert p.match_qb_seed(plugin.SeedSelection(revision=listing["revision"], id="9"))["matched"]
     assert p.seed_qb_tasks()["rows"]["9"]["deletable"]
     client.remove.side_effect = lambda h, _: bool(tasks.pop(h))
@@ -380,3 +381,77 @@ def test_public_site_hash_identifies_qb_even_after_rename(runtime):
     assert p.seed_qb_tasks()["rows"]["9"]["deletable"]
     client.qb_tasks.return_value[h]["total_size"] = 2*GIB
     assert "9" not in p.seed_qb_tasks()["rows"]
+
+
+def mt_download_api(token_url):
+    api = MTeam({"domain": "https://kp.m-team.cc", "apikey": "example"}, {}, threading.Event())
+    api.post = Mock(return_value=token_url)
+    return api
+
+
+def mt_response(status, location=None, content=b""):
+    from requests import Response
+    response = Response()
+    response.status_code = status
+    response._content = content
+    response._content_consumed = True
+    if location is not None:
+        response.headers["Location"] = location
+    return response
+
+
+def test_mteam_download_follows_public_cdn_without_api_key():
+    api = mt_download_api("https://api.m-team.cc/api/rss/dlv2?sign=fixture")
+    data = b"d8:announce9:fixture.ze"
+    api.session.get = Mock(side_effect=[
+        mt_response(302, "https://fr1.halomt.com/download?sign=fixture"),
+        mt_response(302, "../download-file"),
+        mt_response(200, content=data),
+    ])
+    assert api.content("42") == data
+    assert [call.args[0] for call in api.session.get.call_args_list] == [
+        "https://api.m-team.cc/api/rss/dlv2?sign=fixture",
+        "https://fr1.halomt.com/download?sign=fixture",
+        "https://fr1.halomt.com/download-file",
+    ]
+    for call in api.session.get.call_args_list:
+        assert "x-api-key" not in call.kwargs["headers"]
+        assert call.kwargs["allow_redirects"] is False
+
+
+@pytest.mark.parametrize("destination", [
+    "https://unrelated.example/download", "https://halomt.com.unrelated.example/download",
+    "https://username@fr1.halomt.com/download", "http://fr1.halomt.com/download",
+])
+def test_mteam_ignores_unrecognized_download_redirects(destination):
+    api = mt_download_api("https://api.m-team.cc/api/rss/dlv2?sign=fixture")
+    api.session.get = Mock(return_value=mt_response(302, destination))
+    with pytest.raises(BonusError, match="未识别"):
+        api.content("42")
+    api.session.get.assert_called_once()
+
+
+def test_mteam_magnet_only_establishes_verification_identity():
+    v1 = "ab" * 20
+    v2 = "bc" * 32
+    api = mt_download_api("https://api.m-team.cc/api/rss/dlv2?sign=fixture")
+    api.session.get = Mock(return_value=mt_response(302, f"magnet:?xt=urn:btih:{v1}&xt=urn:btmh:1220{v2}"))
+    assert api.content("42", for_verification=True) == {v1, v2}
+    with pytest.raises(BonusError, match="种子文件"):
+        api.content("42")
+    assert api.session.get.call_count == 2
+
+
+def test_ambiguous_qb_label_hints_are_suppressed(runtime):
+    make, api, client, _ = runtime
+    p = make(auto=False)
+    p.refresh()
+    row_a = {"name": "示例9", "size": GIB, "tags": "一"}
+    row_b = {"name": "重命名", "content_path": r"C:\downloads\示例9", "size": GIB, "tags": "二"}
+    client.qb_tasks.return_value = {"a" * 40: row_a, "b" * 40: row_b}
+    assert p.seed_qb_tasks()["rows"]["9"]["tags"] == []
+    client.qb_tasks.return_value = {"b" * 40: row_b}
+    assert p.seed_qb_tasks()["rows"]["9"]["tags"] == ["二"]
+    api.seeding.return_value = {"9": row(9), "8": dict(row(8), title="示例9")}
+    p.refresh()
+    assert p.seed_qb_tasks()["rows"]["9"]["tags"] == []

@@ -4,7 +4,7 @@
 
 ## 安装
 
-1. 将交付的 `MTeamBonusFlow-1.2.0.zip` 解压到 MoviePilot 可读的目录。Docker 部署可解压到宿主机上映射为容器 `/config` 的目录。解压后应能在容器内看到 `/config/mteam-bonus/package.v3.json`。
+1. 将交付的 `MTeamBonusFlow-1.2.1.zip` 解压到 MoviePilot 可读的目录。Docker 部署可解压到宿主机上映射为容器 `/config` 的目录。解压后应能在容器内看到 `/config/mteam-bonus/package.v3.json`。
 2. 将该容器内路径加入 MoviePilot 的 `PLUGIN_LOCAL_REPO_PATHS` 环境变量。已有本地仓库时，用英文逗号追加。使用 Compose 时在 MoviePilot 服务的 `environment` 中设置，例如 `PLUGIN_LOCAL_REPO_PATHS: /config/mteam-bonus`，随后用 `docker compose up -d` 应用配置。
 3. 在插件市场搜索并安装 **M-Team 刷魔**。使用有管理权限的账号打开配置。启用插件，选择已配置 API Key 的 M-Team 站点，保存，在详情页点击「立即同步并预览」。该按钮只更新数据和排名。
 4. 检查官方时魔、选入结果和预算后，选择下载器，打开「自动下载」。下一次定时同步会提交入选种子。原版「站点刷流」可以共存。两个插件的磁盘预算独立计算。

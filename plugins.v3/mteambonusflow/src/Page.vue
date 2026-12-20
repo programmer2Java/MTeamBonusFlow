@@ -266,7 +266,9 @@ onUnmounted(() => clearInterval(timer))
               <td v-if="candidateTab"><VChip size="small" :color="r.free ? 'success' : undefined">{{ r.free ? '免费' : '非免费' }}</VChip></td>
               <td v-if="seedTab">
                 <VChip v-for="tag in r.qb?.tags ?? []" :key="tag" class="ma-1" size="small" :variant="r.qb?.matched ? 'tonal' : 'outlined'">{{ tag }}</VChip>
-                <span v-if="r.qb?.can_match" class="text-caption">待核验</span>
+                <span v-if="r.qb?.can_match" class="text-caption" title="可通过站点哈希核验 qB 任务">
+                  {{ r.qb.hint && !r.qb.tags.length ? '无标签 · 待核验' : '待核验' }}
+                </span>
                 <span v-else-if="!r.qb?.tags?.length">{{ r.qb?.matched ? '无标签' : '—' }}</span>
               </td>
               <td>{{ fmt(r.gain, 6) }}</td><td>{{ fmt(r.density, 6) }}</td>

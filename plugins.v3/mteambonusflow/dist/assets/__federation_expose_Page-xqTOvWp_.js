@@ -220,7 +220,8 @@ const _hoisted_22 = { key: 1 };
 const _hoisted_23 = { key: 2 };
 const _hoisted_24 = {
   key: 0,
-  class: "text-caption"
+  class: "text-caption",
+  title: "可通过站点哈希核验 qB 任务"
 };
 const _hoisted_25 = { key: 1 };
 const _hoisted_26 = { key: 3 };
@@ -773,7 +774,7 @@ return (_ctx, _cache) => {
                               }, 1032, ["variant"]))
                             }), 128)),
                             (r.qb?.can_match)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_24, "待核验"))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_24, _toDisplayString(r.qb.hint && !r.qb.tags.length ? '无标签 · 待核验' : '待核验'), 1))
                               : (!r.qb?.tags?.length)
                                 ? (_openBlock(), _createElementBlock("span", _hoisted_25, _toDisplayString(r.qb?.matched ? '无标签' : '—'), 1))
                                 : _createCommentVNode("", true)

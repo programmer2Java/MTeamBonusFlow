@@ -2,9 +2,11 @@
 
 import threading
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 from typing import Annotated
+from unicodedata import normalize
 from uuid import uuid4
 
 from fastapi import Depends, HTTPException
@@ -71,7 +73,7 @@ class MTeamBonusFlow(_PluginBase):
     plugin_name = "M-Team 刷魔"
     plugin_desc = "查看 M-Team 账号时魔与做种贡献，按每 GB 新增时魔选种。"
     plugin_icon = "gold.png"
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     plugin_author = "MTeamBonusFlow contributors"
     author_url = "https://github.com/programmer2Java"
     plugin_config_prefix = "mteambonusflow_"
@@ -271,6 +273,21 @@ class MTeamBonusFlow(_PluginBase):
     def _qb_tags(task):
         return {tag.strip() for tag in (task.get("tags") or "").split(",") if tag.strip()}
 
+    @staticmethod
+    def _label_key(title, size):
+        return " ".join(normalize("NFC", title or "").split()).casefold(), size
+
+    def _label_hints(self, tasks):
+        """名称与体积只用于标签预览，绝不作为删种依据。"""
+        hints = defaultdict(dict)
+        for torrent_hash, task in tasks.items():
+            name = task.get("name")
+            title_from_path = PurePosixPath((task.get("content_path") or "").replace("\\", "/")).name
+            for title in {name, title_from_path} - {None, ""}:
+                key = self._label_key(title, task.get("total_size") or task.get("size"))
+                hints[key][torrent_hash] = task
+        return hints
+
     def seed_qb_tasks(self):
         """从配置的 qB 中投影做种行，哈希未核验时只显示待核对的标签。"""
         if not self._lock.acquire(blocking=False):
@@ -289,14 +306,12 @@ class MTeamBonusFlow(_PluginBase):
                 return {"qb": True, "rows": {}}
             orders = self.get_data(self._ledger(uid)) or {}
             verified = self.get_data(self._link_key(uid)) or {}
-            hints = {}
-            for task in tasks.values():
-                if site_root(str(task.get("tracker") or "")):
-                    key = (task.get("name"), task.get("total_size") or task.get("size"))
-                    hints.setdefault(key, []).append(task)
+            seeds = snap.get("seeds", [])
+            hints = self._label_hints(tasks)
+            source_counts = Counter(self._label_key(seed["title"], seed["size"]) for seed in seeds)
             valid = self.get_state() and snap.get("seed_config_revision") == self._revision
             rows = {}
-            for seed in snap.get("seeds", []):
+            for seed in seeds:
                 torrent_hash = self._seed_hash(seed, orders, verified)
                 task = tasks.get(torrent_hash)
                 if self._matches_task(seed, task):
@@ -304,9 +319,12 @@ class MTeamBonusFlow(_PluginBase):
                                          "deletable": valid, "matched": True,
                                          "hr": bool(seed.get("hr") or orders.get(seed["id"], {}).get("hr"))}
                 elif not torrent_hash:
-                    possible = hints.get((seed["title"], seed["size"]), [])
-                    tags = sorted(self._qb_tags(possible[0])) if len(possible) == 1 else []
-                    rows[seed["id"]] = {"tags": tags, "matched": False, "can_match": valid}
+                    key = self._label_key(seed["title"], seed["size"])
+                    possible = hints.get(key, {})
+                    hint = next(iter(possible.values())) if len(possible) == 1 and source_counts[key] == 1 else None
+                    tags = sorted(self._qb_tags(hint)) if hint else []
+                    rows[seed["id"]] = {"tags": tags, "matched": False, "can_match": valid,
+                                         "hint": hint is not None}
             return {"downloader": name, "revision": self._revision, "qb": True, "rows": rows}
         except BonusError as exc:
             return {"error": str(exc), "rows": {}}
@@ -342,9 +360,13 @@ class MTeamBonusFlow(_PluginBase):
             uid = str(int(api.post("member/profile")["id"]))
             if uid != snap["uid"]:
                 raise HTTPException(409, "M-Team 账号已变化，请重新同步")
-            torrent_hash = identify(api.content(seed["id"]), seed["size"])
-            if not self._matches_task(seed, client.qb_tasks().get(torrent_hash)):
-                raise BonusError("选定的 qB 下载器中未找到对应的哈希")
+            data = api.content(seed["id"], for_verification=True)
+            hashes = data if isinstance(data, set) else {identify(data, seed["size"])}
+            tasks = client.qb_tasks()
+            matched = [digest for digest in hashes if self._matches_task(seed, tasks.get(digest))]
+            if len(matched) != 1:
+                raise BonusError("选定的 qB 下载器中没有唯一的对应任务，请核对下载器")
+            torrent_hash = matched[0]
             links = self.get_data(self._link_key(uid)) or {}
             links[seed["id"]] = {"hash": torrent_hash, "size": seed["size"]}
             self.save_data(self._link_key(uid), links)
