@@ -22,6 +22,11 @@ const qb = ref({ rows: {} })
 const qbError = ref('')
 const qbNotice = ref('')
 const syncingQB = ref(false)
+const batch = ref({})
+const batchLoading = ref(false)
+const batchStarting = ref(false)
+const batchActive = computed(() => ['queued', 'running'].includes(batch.value.state))
+const pendingQB = computed(() => Object.values(qb.value.rows).filter(row => row.can_match).length)
 const matching = ref('')
 const removing = ref(false)
 const removeTarget = ref(null)
@@ -40,6 +45,7 @@ const displayedResults = computed(() => results.value.length ? results.value : v
 const resultsText = { added: '已添加', skipped: '已跳过', failed: '待核对或失败' }
 const base = 'plugin/MTeamBonusFlow/'
 let timer
+let batchTimer
 
 const seedTab = computed(() => tab.value === 'seeds')
 const candidateTab = computed(() => tab.value === 'candidates')
@@ -72,7 +78,7 @@ watch([tab, search, sort, descending, group, promo, tagFilter, groupTags], () =>
 watch(tab, () => {
   sort.value = seedTab.value ? 'gain' : 'density'
   descending.value = !seedTab.value
-  if (seedTab.value) loadQB()
+  if (seedTab.value) { loadQB(); loadBatch() }
 })
 watch(promo, () => { checked.value = [] })
 watch(pages, count => { page.value = Math.min(page.value, count) })
@@ -111,6 +117,33 @@ async function loadQB() {
   } catch (err) { qbError.value = apiMessage(err, '读取 qB 标签失败。') }
   finally { syncingQB.value = false }
 }
+
+async function loadBatch() {
+  if (batchLoading.value) return
+  batchLoading.value = true
+  try {
+    const wasActive = batchActive.value
+    batch.value = await props.api.get(base + 'seeds/qb/batch')
+    if (wasActive && !batchActive.value && seedTab.value) await loadQB()
+  } catch (err) { qbError.value = apiMessage(err, '读取 qB 核验进度失败。') }
+  finally { batchLoading.value = false }
+}
+
+async function startBatch() {
+  if (batchStarting.value || batchActive.value) return
+  batchStarting.value = true
+  qbError.value = ''
+  qbNotice.value = ''
+  try {
+    batch.value = await props.api.post(base + 'seeds/qb/batch', { revision: qb.value.revision })
+  } catch (err) { qbError.value = apiMessage(err, '启动批量核验失败。') }
+  finally { batchStarting.value = false }
+}
+
+watch(batchActive, active => {
+  clearInterval(batchTimer)
+  if (active) batchTimer = setInterval(loadBatch, 2000)
+})
 
 async function match(row) {
   matching.value = row.id
@@ -180,11 +213,14 @@ async function add() {
 
 async function update(manual = false) {
   await load(manual)
-  if (seedTab.value) await loadQB()
+  if (seedTab.value) {
+    await loadQB()
+    await loadBatch()
+  }
 }
 
 onMounted(() => { update(); timer = setInterval(() => { if (!adding.value && !removing.value && !matching.value) update() }, 30000) })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
 </script>
 
 <template>
@@ -221,6 +257,19 @@ onUnmounted(() => clearInterval(timer))
       </div>
       <VAlert v-if="seedTab && qbError" type="warning" class="mb-3">{{ qbError }}</VAlert>
       <VAlert v-if="seedTab && qbNotice" type="info" class="mb-3">{{ qbNotice }}</VAlert>
+      <div v-if="seedTab && (qb.qb || batch.state)" class="d-flex flex-wrap align-center ga-3 mb-3">
+        <VBtn v-if="qb.qb" variant="outlined" :loading="batchStarting"
+          :disabled="batchActive || view.busy || !pendingQB || Boolean(matching) || removing"
+          @click="startBatch">批量核验（{{ pendingQB }}）</VBtn>
+        <span v-if="batch.state === 'queued'">核验已排队</span>
+        <span v-else-if="batch.total">
+          {{ batchActive ? '正在核验' : '本次核验' }} {{ batch.matched + batch.failed }} / {{ batch.total }} ·
+          成功 {{ batch.matched }} · 未匹配 {{ batch.failed }}
+        </span>
+        <span v-if="batch.message">{{ batch.message }}</span>
+        <VProgressLinear v-if="batchActive" :indeterminate="!batch.total" color="primary"
+          :model-value="batch.total ? (batch.matched + batch.failed) / batch.total * 100 : 0" aria-label="核验进度" />
+      </div>
       <template v-if="candidateTab">
         <div class="d-flex flex-wrap align-center ga-3 mb-3">
           <VBtn color="primary" :disabled="!ready || syncing || !checked.length" :loading="adding"
@@ -275,10 +324,10 @@ onUnmounted(() => clearInterval(timer))
               <td v-if="tab === 'pending'">{{ r.progress == null ? '待确认' : fmt(r.progress * 100, 1) + '%' }}</td>
               <td v-if="candidateTab"><VBtn size="small" variant="text" :disabled="!ready || adding || syncing" @click="openAdd([r.id])">添加</VBtn></td>
               <td v-if="seedTab">
-                <VBtn v-if="r.qb?.deletable" size="small" color="error" variant="text" :disabled="Boolean(matching) || removing || view.busy"
+                <VBtn v-if="r.qb?.deletable" size="small" color="error" variant="text" :disabled="Boolean(matching) || removing || view.busy || batchActive"
                   @click="openRemoval(r)">移除</VBtn>
                 <VBtn v-else-if="r.qb?.can_match" size="small" variant="text" :loading="matching === r.id"
-                  :disabled="Boolean(matching) || removing || view.busy" @click="match(r)">核验 qB</VBtn>
+                  :disabled="Boolean(matching) || removing || view.busy || batchActive" @click="match(r)">核验 qB</VBtn>
               </td>
             </tr>
           </template>

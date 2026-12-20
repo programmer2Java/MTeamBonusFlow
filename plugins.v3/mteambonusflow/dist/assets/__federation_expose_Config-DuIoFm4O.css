@@ -1,0 +1,37 @@
+
+.mtb-config[data-v-a01d19f5] { display: flex; flex-direction: column; max-height: 86dvh;
+}
+.mtb-config__title[data-v-a01d19f5] { padding: 22px 28px 16px;
+}
+.mtb-config__body[data-v-a01d19f5] { padding: 8px 28px 26px; overflow-y: auto; min-height: 0;
+}
+.mtb-config__section[data-v-a01d19f5] { display: grid; gap: 12px;
+}
+.mtb-config__section + .mtb-config__section[data-v-a01d19f5] {
+  border-top: 1px solid rgba(var(--v-theme-on-surface), .12);
+  margin-top: 24px; padding-top: 22px;
+}
+.mtb-config__section h3[data-v-a01d19f5] { font-size: 1rem; font-weight: 650; margin: 0;
+}
+.mtb-config__grid[data-v-a01d19f5] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; align-items: start;
+}
+.mtb-config__size[data-v-a01d19f5] { display: grid; grid-template-columns: minmax(0, 1fr) 92px; gap: 8px;
+}
+.mtb-config__advanced[data-v-a01d19f5] { padding: 4px 0;
+}
+.mtb-config__advanced summary[data-v-a01d19f5] { cursor: pointer; width: fit-content;
+}
+.mtb-config__advanced[open] summary[data-v-a01d19f5] { margin-bottom: 16px;
+}
+.mtb-config__schedule[data-v-a01d19f5] { font-size: .875rem; opacity: .78; margin: 0;
+}
+.mtb-config__actions[data-v-a01d19f5] {
+  justify-content: flex-end; gap: 8px; padding: 14px 28px;
+  border-top: 1px solid rgba(var(--v-theme-on-surface), .12);
+}
+@media (max-width: 600px) {
+.mtb-config__title[data-v-a01d19f5], .mtb-config__body[data-v-a01d19f5], .mtb-config__actions[data-v-a01d19f5] { padding-inline: 18px;
+}
+.mtb-config__grid[data-v-a01d19f5] { grid-template-columns: minmax(0, 1fr);
+}
+}

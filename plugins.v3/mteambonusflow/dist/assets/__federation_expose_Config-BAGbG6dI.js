@@ -152,7 +152,7 @@ return (_ctx, _cache) => {
   return (_openBlock(), _createBlock(_component_VCard, { class: "mtb-config" }, {
     default: _withCtx(() => [
       _createVNode(_component_VCardTitle, { class: "mtb-config__title" }, {
-        default: _withCtx(() => [...(_cache[19] || (_cache[19] = [
+        default: _withCtx(() => [...(_cache[20] || (_cache[20] = [
           _createTextVNode("M-Team 刷魔配置", -1)
         ]))]),
         _: 1
@@ -177,7 +177,7 @@ return (_ctx, _cache) => {
                     variant: "text",
                     onClick: load
                   }, {
-                    default: _withCtx(() => [...(_cache[20] || (_cache[20] = [
+                    default: _withCtx(() => [...(_cache[21] || (_cache[21] = [
                       _createTextVNode("重试", -1)
                     ]))]),
                     _: 1
@@ -195,7 +195,7 @@ return (_ctx, _cache) => {
               }, {
                 default: _withCtx(() => [
                   _createElementVNode("section", _hoisted_1, [
-                    _cache[21] || (_cache[21] = _createElementVNode("h3", null, "站点与下载器", -1)),
+                    _cache[22] || (_cache[22] = _createElementVNode("h3", null, "站点与下载器", -1)),
                     _createVNode(_component_VSwitch, {
                       modelValue: form.value.enabled,
                       "onUpdate:modelValue": _cache[0] || (_cache[0] = $event => ((form.value.enabled) = $event)),
@@ -236,7 +236,7 @@ return (_ctx, _cache) => {
                     }, null, 8, ["modelValue", "error-messages"])
                   ]),
                   _createElementVNode("section", _hoisted_3, [
-                    _cache[23] || (_cache[23] = _createElementVNode("h3", null, "筛选与资源限制", -1)),
+                    _cache[24] || (_cache[24] = _createElementVNode("h3", null, "筛选与资源限制", -1)),
                     _createElementVNode("div", _hoisted_4, [
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.budget,
@@ -318,7 +318,7 @@ return (_ctx, _cache) => {
                       class: "mtb-config__advanced",
                       onToggle: _cache[13] || (_cache[13] = $event => (advanced.value = $event.target.open))
                     }, [
-                      _cache[22] || (_cache[22] = _createElementVNode("summary", null, "高级设置", -1)),
+                      _cache[23] || (_cache[23] = _createElementVNode("summary", null, "高级设置", -1)),
                       _createVNode(_component_VTextField, {
                         modelValue: form.value.manual_l,
                         "onUpdate:modelValue": _cache[12] || (_cache[12] = $event => ((form.value.manual_l) = $event)),
@@ -332,7 +332,7 @@ return (_ctx, _cache) => {
                     ], 40, _hoisted_7)
                   ]),
                   _createElementVNode("section", _hoisted_8, [
-                    _cache[24] || (_cache[24] = _createElementVNode("h3", null, "自动化与调度", -1)),
+                    _cache[25] || (_cache[25] = _createElementVNode("h3", null, "自动化与调度", -1)),
                     _createVNode(_component_VSwitch, {
                       modelValue: form.value.auto,
                       "onUpdate:modelValue": _cache[14] || (_cache[14] = $event => ((form.value.auto) = $event)),
@@ -341,10 +341,18 @@ return (_ctx, _cache) => {
                       hint: "关闭时，定时任务仍同步时魔和候选",
                       "persistent-hint": ""
                     }, null, 8, ["modelValue"]),
+                    _createVNode(_component_VSwitch, {
+                      modelValue: form.value.auto_verify,
+                      "onUpdate:modelValue": _cache[15] || (_cache[15] = $event => ((form.value.auto_verify) = $event)),
+                      color: "primary",
+                      label: "自动核验 qB",
+                      hint: "同步后分批匹配当前做种的 qB 标签与哈希",
+                      "persistent-hint": ""
+                    }, null, 8, ["modelValue"]),
                     _createElementVNode("div", _hoisted_9, [
                       _createVNode(_component_VSelect, {
                         modelValue: form.value.schedule_mode,
-                        "onUpdate:modelValue": _cache[15] || (_cache[15] = $event => ((form.value.schedule_mode) = $event)),
+                        "onUpdate:modelValue": _cache[16] || (_cache[16] = $event => ((form.value.schedule_mode) = $event)),
                         items: modes,
                         label: "运行方式",
                         variant: "outlined",
@@ -354,7 +362,7 @@ return (_ctx, _cache) => {
                         ? (_openBlock(), _createBlock(_component_VTextField, {
                             key: 0,
                             modelValue: form.value.cron,
-                            "onUpdate:modelValue": _cache[16] || (_cache[16] = $event => ((form.value.cron) = $event)),
+                            "onUpdate:modelValue": _cache[17] || (_cache[17] = $event => ((form.value.cron) = $event)),
                             label: "Cron 表达式",
                             variant: "outlined",
                             placeholder: "0 9 * * mon-fri",
@@ -365,7 +373,7 @@ return (_ctx, _cache) => {
                         : (_openBlock(), _createBlock(_component_VTextField, {
                             key: 1,
                             modelValue: form.value.interval_minutes,
-                            "onUpdate:modelValue": _cache[17] || (_cache[17] = $event => ((form.value.interval_minutes) = $event)),
+                            "onUpdate:modelValue": _cache[18] || (_cache[18] = $event => ((form.value.interval_minutes) = $event)),
                             type: "number",
                             label: "运行间隔（分钟）",
                             variant: "outlined",
@@ -388,9 +396,9 @@ return (_ctx, _cache) => {
         default: _withCtx(() => [
           _createVNode(_component_VBtn, {
             disabled: saving.value,
-            onClick: _cache[18] || (_cache[18] = $event => (emit('close')))
+            onClick: _cache[19] || (_cache[19] = $event => (emit('close')))
           }, {
-            default: _withCtx(() => [...(_cache[25] || (_cache[25] = [
+            default: _withCtx(() => [...(_cache[26] || (_cache[26] = [
               _createTextVNode("取消", -1)
             ]))]),
             _: 1
@@ -403,7 +411,7 @@ return (_ctx, _cache) => {
             disabled: !options.value,
             loading: saving.value
           }, {
-            default: _withCtx(() => [...(_cache[26] || (_cache[26] = [
+            default: _withCtx(() => [...(_cache[27] || (_cache[27] = [
               _createTextVNode("保存", -1)
             ]))]),
             _: 1
@@ -418,6 +426,6 @@ return (_ctx, _cache) => {
 }
 
 };
-const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-75e1e0a6"]]);
+const Config = /*#__PURE__*/_export_sfc(_sfc_main, [['__scopeId',"data-v-a01d19f5"]]);
 
 export { Config as default };

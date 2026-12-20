@@ -18,6 +18,7 @@ from app.sdk.config import settings
 from app.sdk.logging import logger
 from app.sdk.network import SitesHelper
 from app.sdk.plugin import _PluginBase
+from app.sdk.scheduler import add_plugin_once_job
 from app.sdk.security import verify_token
 from app.sdk.services import DownloaderHelper
 
@@ -29,9 +30,12 @@ from .schedule import next_run, schedule_trigger
 
 DEFAULTS = dict(enabled=False, auto=False, free_only=True, allow_hr=False,
                 site="", downloader="", budget=100, slots=2, manual_l=None,
-                schedule_mode="interval", interval_minutes=5, cron="", qb_tags="",
+                schedule_mode="interval", interval_minutes=5, cron="", qb_tags="", auto_verify=True,
                 min_torrent_size=None, min_torrent_unit="MiB", max_torrent_size=None, max_torrent_unit="GiB")
 
+
+AUTO_VERIFY_LIMIT = 15
+VERIFY_RETRY_DELAY = 3600
 
 TorrentID = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,30}$")]
 
@@ -43,8 +47,11 @@ class CandidateSelection(BaseModel):
     qb_tags: str | None = Field(default=None, max_length=2000)
 
 
-class SeedSelection(BaseModel):
+class SeedBatch(BaseModel):
     revision: str
+
+
+class SeedSelection(SeedBatch):
     id: TorrentID
 
 
@@ -73,7 +80,7 @@ class MTeamBonusFlow(_PluginBase):
     plugin_name = "M-Team 刷魔"
     plugin_desc = "查看 M-Team 账号时魔与做种贡献，按每 GB 新增时魔选种。"
     plugin_icon = "gold.png"
-    plugin_version = "1.2.1"
+    plugin_version = "1.2.2"
     plugin_author = "MTeamBonusFlow contributors"
     author_url = "https://github.com/programmer2Java"
     plugin_config_prefix = "mteambonusflow_"
@@ -88,6 +95,7 @@ class MTeamBonusFlow(_PluginBase):
         self._revision = uuid4().hex
         self._schedule = None
         self._schedule_error = ""
+        self._qb_batch = {}
 
     def init_plugin(self, config=None):
         """停止旧轮次，再切换配置，避免两个下载轮次重叠。"""
@@ -98,6 +106,7 @@ class MTeamBonusFlow(_PluginBase):
             self._revision = uuid4().hex
             self._schedule = None
             self._schedule_error = ""
+            self._qb_batch = {}
             try:
                 self._schedule = schedule_trigger(self._cfg["schedule_mode"],
                                                   self._cfg["interval_minutes"], self._cfg["cron"])
@@ -138,6 +147,8 @@ class MTeamBonusFlow(_PluginBase):
             ("candidates/add", self.add_candidates, "POST", "手动提交选中的候选种子"),
             ("seeds/qb", self.seed_qb_tasks, "GET", "读取当前做种的 qB 标签"),
             ("seeds/qb/match", self.match_qb_seed, "POST", "核对历史做种的站点哈希"),
+            ("seeds/qb/batch", self.qb_batch_status, "GET", "读取批量核验进度"),
+            ("seeds/qb/batch", self.start_qb_verification, "POST", "核验全部待匹配的 qB 任务"),
             ("seeds/qb/remove", self.remove_qb_torrent, "POST", "移除已核验的当前做种任务")]]
 
     def schedule_preview(self, payload: SchedulePreview):
@@ -171,10 +182,12 @@ class MTeamBonusFlow(_PluginBase):
                 "next_run": next_run(self._schedule) if self.get_state() and self._schedule else None}
 
     def scheduled(self):
-        self._run(submit=True)
+        if revision := self._run(submit=True):
+            self._queue_auto_verification(revision)
 
     def refresh(self):
-        self._run(submit=False)
+        if revision := self._run(submit=False):
+            self._queue_auto_verification(revision)
         return self.status()
 
     def add_candidates(self, selection: CandidateSelection):
@@ -196,6 +209,7 @@ class MTeamBonusFlow(_PluginBase):
         key = self._key()
         snapshot = {}
         results = {}
+        synchronized = None
         try:
             snapshot = self.get_data(key) or {}
             if selection and (selection.revision != snapshot.get("revision")
@@ -224,6 +238,7 @@ class MTeamBonusFlow(_PluginBase):
                         "synced": datetime.now(timezone.utc).isoformat(), "ranked": [], "pending": [],
                         "cursor": snapshot.get("cursor", 0), "error": "", "candidates": [],
                         "seed_config_revision": self._revision}
+            synchronized = self._revision
             self._evaluate(api, uid, params, seeds, snapshot, now, submit, selection, cached, results)
         except HTTPException:
             raise
@@ -243,6 +258,7 @@ class MTeamBonusFlow(_PluginBase):
         if selection:
             return [results.get(ident, self._result(ident, None, "skipped", snapshot.get("error") or "候选不可用"))
                     for ident in dict.fromkeys(selection.ids)]
+        return synchronized
 
     def _ledger(self, uid):
         return f"orders_{self._cfg['site']}_{uid}_{self._cfg['downloader']}"
@@ -333,16 +349,162 @@ class MTeamBonusFlow(_PluginBase):
         finally:
             self._lock.release()
 
-    def _selected_seed(self, payload):
-        if not self.get_state() or self._revision != payload.revision:
+    def _verification_snapshot(self, revision):
+        if not self.get_state() or self._revision != revision:
             raise HTTPException(409, "插件配置已变化，请重新同步")
         snapshot = self.get_data(self._key()) or {}
-        if snapshot.get("seed_config_revision") != self._revision or not snapshot.get("uid"):
+        if snapshot.get("seed_config_revision") != revision or not snapshot.get("uid"):
             raise HTTPException(409, "请先同步当前 M-Team 账号")
+        return snapshot
+
+    def _selected_seed(self, payload):
+        snapshot = self._verification_snapshot(payload.revision)
         seed = next((row for row in snapshot.get("seeds", []) if row["id"] == payload.id), None)
         if seed is None:
             raise HTTPException(409, "该种子已不在当前做种列表")
         return snapshot, seed
+
+    def qb_batch_status(self):
+        return self._qb_batch
+
+    def start_qb_verification(self, payload: SeedBatch):
+        return self._queue_qb_batch(payload.revision, automatic=False)
+
+    def _queue_auto_verification(self, revision):
+        if not self._cfg["auto_verify"]:
+            return
+        try:
+            self._queue_qb_batch(revision, automatic=True)
+        except HTTPException:
+            # 已排队、另一个操作在运行或处于限流退避，保留到下轮同步。
+            pass
+
+    def _queue_qb_batch(self, revision, automatic):
+        if not self._lock.acquire(blocking=False):
+            raise HTTPException(409, "插件正在处理其他任务，请稍后重试")
+        try:
+            if self._qb_batch.get("state") in {"queued", "running"}:
+                if automatic:
+                    return self._qb_batch
+                raise HTTPException(409, "已有核验任务正在运行")
+            snap = self._verification_snapshot(revision)
+            if time.time() < snap.get("retry_after", 0):
+                raise HTTPException(429, "站点仍在限流退避，请稍后再试")
+            if not self._cfg["downloader"] or (automatic and snap.get("qb") is False):
+                if automatic:
+                    return {}
+                raise HTTPException(409, "请先选择 qBittorrent 下载器并同步")
+            uid = snap["uid"]
+            orders = self.get_data(self._ledger(uid)) or {}
+            verified = self.get_data(self._link_key(uid)) or {}
+            waiting = [row for row in snap["seeds"] if not self._seed_hash(row, orders, verified)]
+            if automatic:
+                retry = self.get_data(self._ledger(uid) + "_verify_retry") or {}
+                now = time.time()
+                waiting = [row for row in waiting if retry.get(row["id"], 0) <= now]
+            if not waiting:
+                if not automatic:
+                    self._qb_batch = {"state": "done", "message": "没有待核验的种子"}
+                return self._qb_batch
+            self._qb_batch = {"state": "queued", "matched": 0, "failed": 0, "total": len(waiting)}
+            try:
+                accepted = add_plugin_once_job(
+                    self.__class__.__name__, "QBVerification", self._run_qb_batch,
+                    "核验 M-Team 做种与 qB 任务", delay_seconds=1,
+                    func_kwargs={"revision": revision, "automatic": automatic},
+                )
+            except Exception:
+                accepted = False
+            if not accepted:
+                self._qb_batch = {"state": "failed", "message": "MoviePilot 未能启动核验任务"}
+                raise HTTPException(503, self._qb_batch["message"])
+            return self._qb_batch
+        finally:
+            self._lock.release()
+
+    def _verify_seed(self, api, uid, seed, tasks, links):
+        data = api.content(seed["id"], for_verification=True)
+        hashes = data if isinstance(data, set) else {identify(data, seed["size"])}
+        matched = [digest for digest in hashes if self._matches_task(seed, tasks.get(digest))]
+        if len(matched) != 1:
+            raise BonusError("选定的 qB 下载器中没有唯一的对应任务，请核对下载器")
+        links[seed["id"]] = {"hash": matched[0], "size": seed["size"]}
+        self.save_data(self._link_key(uid), links)
+
+    def _run_qb_batch(self, revision, automatic):
+        with self._lock:
+            if not self.get_state() or self._revision != revision:
+                return
+            api = None
+            snap = {}
+            progress = {"state": "running", "total": 0, "matched": 0, "failed": 0}
+            errors = Counter()
+            self._qb_batch = progress.copy()
+            try:
+                snap = self._verification_snapshot(revision)
+                if time.time() < snap.get("retry_after", 0):
+                    raise RateLimited(snap["retry_after"] - time.time())
+                uid = snap["uid"]
+                client = Downloader(self._cfg["downloader"])
+                if automatic and not client.qb:
+                    progress["state"] = "done"
+                    return
+                tasks = client.qb_tasks()
+                orders = self.get_data(self._ledger(uid)) or {}
+                links = self.get_data(self._link_key(uid)) or {}
+                retry_key = self._ledger(uid) + "_verify_retry"
+                site_ids = {row["id"] for row in snap["seeds"]}
+                now = time.time()
+                retry = {ident: until for ident, until in (self.get_data(retry_key) or {}).items()
+                         if ident in site_ids and until > now}
+                sizes = {task.get("total_size") or task.get("size") for task in tasks.values()}
+                unknown = [row for row in snap["seeds"] if not self._seed_hash(row, orders, links)]
+                waiting = [row for row in unknown if row["size"] in sizes
+                           and (not automatic or row["id"] not in retry)]
+                waiting.sort(key=lambda row: (row.get("gain") is None, row.get("gain") or 0, row["id"]))
+                if automatic:
+                    waiting = waiting[:AUTO_VERIFY_LIMIT]
+                progress.update(total=len(waiting), remaining=len(unknown))
+                if not waiting:
+                    progress.update(state="done", message="暂无可核验的任务，已跳过未在 qB 找到对应体积或稍后重试的种子")
+                    return
+                self._qb_batch = progress.copy()
+                api = self._open_site()
+                if str(int(api.post("member/profile")["id"])) != uid:
+                    raise BonusError("M-Team 账号已变化，请重新同步")
+                for seed in waiting:
+                    if self._stop.is_set():
+                        break
+                    try:
+                        self._verify_seed(api, uid, seed, tasks, links)
+                        progress["matched"] += 1
+                        progress["remaining"] -= 1
+                    except RateLimited:
+                        raise
+                    except Exception as exc:
+                        if self._stop.is_set():
+                            break
+                        errors[str(exc) if isinstance(exc, BonusError) else f"核验失败（{type(exc).__name__}）"] += 1
+                        progress["failed"] += 1
+                        retry[seed["id"]] = time.time() + VERIFY_RETRY_DELAY
+                        self.save_data(retry_key, retry)
+                    self._qb_batch = {**progress, "errors": dict(errors)}
+                progress["state"] = "done"
+            except RateLimited as exc:
+                retry_after = max(snap.get("retry_after", 0), time.time() + exc.seconds)
+                if snap:
+                    snap["retry_after"] = retry_after
+                    self.save_data(self._key(), snap)
+                progress.update(state="paused", message=str(exc), retry_after=retry_after)
+            except Exception as exc:
+                progress.update(state="failed", message=(str(exc) if isinstance(exc, BonusError)
+                                else f"批量核验失败（{type(exc).__name__}）"))
+            finally:
+                try:
+                    if api:
+                        api.session.close()
+                finally:
+                    self._qb_batch = {**progress, "errors": dict(errors)}
 
     def match_qb_seed(self, payload: SeedSelection):
         """用站点的种子文件核对缺少哈希的历史 qB 任务。"""
@@ -354,22 +516,14 @@ class MTeamBonusFlow(_PluginBase):
             if time.time() < snap.get("retry_after", 0):
                 raise HTTPException(429, "站点仍在限流退避，请稍后再试")
             client = Downloader(self._cfg["downloader"])
-            if not client.qb_tasks():
+            tasks = client.qb_tasks()
+            if not tasks:
                 raise BonusError("当前 qB 下载器没有任务")
             api = self._open_site()
             uid = str(int(api.post("member/profile")["id"]))
             if uid != snap["uid"]:
                 raise HTTPException(409, "M-Team 账号已变化，请重新同步")
-            data = api.content(seed["id"], for_verification=True)
-            hashes = data if isinstance(data, set) else {identify(data, seed["size"])}
-            tasks = client.qb_tasks()
-            matched = [digest for digest in hashes if self._matches_task(seed, tasks.get(digest))]
-            if len(matched) != 1:
-                raise BonusError("选定的 qB 下载器中没有唯一的对应任务，请核对下载器")
-            torrent_hash = matched[0]
-            links = self.get_data(self._link_key(uid)) or {}
-            links[seed["id"]] = {"hash": torrent_hash, "size": seed["size"]}
-            self.save_data(self._link_key(uid), links)
+            self._verify_seed(api, uid, seed, tasks, self.get_data(self._link_key(uid)) or {})
             return {"matched": True}
         except RateLimited as exc:
             snap["retry_after"] = time.time() + exc.seconds

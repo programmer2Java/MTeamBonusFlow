@@ -99,7 +99,7 @@ def runtime(monkeypatch):
     monkeypatch.setattr(plugin, "MTeam", lambda *args: api)
     monkeypatch.setattr(plugin, "Downloader", lambda _: client)
     monkeypatch.setattr(plugin, "identify", lambda content, size: content)
-    cfg = {"enabled": True, "site": "4", "downloader": "local", "auto": True, "slots": 1}
+    cfg = {"enabled": True, "site": "4", "downloader": "local", "auto": True, "slots": 1, "auto_verify": False}
     def make(**overrides):
         p = plugin.MTeamBonusFlow()
         p.get_data = lambda k: copy.deepcopy(db.get(k))
@@ -455,3 +455,91 @@ def test_ambiguous_qb_label_hints_are_suppressed(runtime):
     api.seeding.return_value = {"9": row(9), "8": dict(row(8), title="示例9")}
     p.refresh()
     assert p.seed_qb_tasks()["rows"]["9"]["tags"] == []
+
+
+@pytest.fixture
+def queue_jobs(monkeypatch):
+    jobs = []
+    def queue(pid, job_id, func, name, delay_seconds, func_kwargs):
+        assert pid == "MTeamBonusFlow" and job_id == "QBVerification"
+        jobs.append((func, func_kwargs))
+        return True
+    monkeypatch.setattr(plugin, "add_plugin_once_job", queue)
+    return jobs
+
+
+def test_automatic_qb_verification_advances_across_syncs(runtime, queue_jobs, monkeypatch):
+    make, api, client, _ = runtime
+    p = make(auto=False, auto_verify=True)
+    monkeypatch.setattr(plugin, "AUTO_VERIFY_LIMIT", 1)
+    hashes = {"8": "a" * 40, "9": "b" * 40}
+    api.seeding.return_value = {"8": row(8), "9": row(9)}
+    api.content.side_effect = lambda ident, **_: {hashes[ident]}
+    client.qb_tasks.return_value = {h: {"size": GIB, "tags": "自动核验"} for h in hashes.values()}
+    p.refresh()
+    assert len(queue_jobs) == 1 and p.qb_batch_status()["state"] == "queued"
+    p.refresh()
+    assert len(queue_jobs) == 1
+    fn, kwargs = queue_jobs.pop(0)
+    fn(**kwargs)
+    assert p.qb_batch_status()["matched"] == 1
+    assert p.qb_batch_status()["remaining"] == 1
+    p.scheduled()
+    fn, kwargs = queue_jobs.pop(0)
+    fn(**kwargs)
+    assert p.qb_batch_status()["remaining"] == 0
+    assert set(p.get_data(p._link_key("7"))) == {"8", "9"}
+    assert api.content.call_count == 2
+    p.scheduled()
+    assert not queue_jobs
+    client.add.assert_not_called()
+    client.remove.assert_not_called()
+
+
+def test_batch_rate_limit_keeps_verified_items_and_recovers(runtime, queue_jobs, monkeypatch):
+    make, api, client, _ = runtime
+    p = make(auto=False)
+    hashes = {"8": "a" * 40, "9": "b" * 40}
+    api.seeding.return_value = {"8": row(8), "9": row(9)}
+    api.content.side_effect = [{hashes["8"]}, plugin.RateLimited(60)]
+    client.qb_tasks.return_value = {h: {"size": GIB} for h in hashes.values()}
+    p.refresh()
+    assert not queue_jobs
+    batch = plugin.SeedBatch(revision=p._revision)
+    p.start_qb_verification(batch)
+    with pytest.raises(HTTPException, match="已有核验"):
+        p.start_qb_verification(batch)
+    fn, kwargs = queue_jobs.pop(0)
+    fn(**kwargs)
+    assert p.qb_batch_status()["state"] == "paused"
+    assert p.qb_batch_status()["matched"] == 1
+    assert set(p.get_data(p._link_key("7"))) == {"8"}
+    with pytest.raises(HTTPException, match="仍在限流"):
+        p.start_qb_verification(batch)
+    snap = p.get_data(p._key())
+    snap["retry_after"] = 0
+    p.save_data(p._key(), snap)
+    api.content.side_effect = lambda ident, **_: {hashes[ident]}
+    p.start_qb_verification(batch)
+    fn, kwargs = queue_jobs.pop(0)
+    fn(**kwargs)
+    assert p.qb_batch_status()["matched"] == 1
+    assert api.content.call_count == 3
+
+
+def test_auto_verification_skips_nonlocal_sizes_and_cools_down_failed_rows(runtime, queue_jobs):
+    make, api, client, _ = runtime
+    p = make(auto=False, auto_verify=True)
+    api.seeding.return_value = {"8": row(8), "9": row(9, 2 * GIB)}
+    api.content.side_effect = lambda ident, **_: {"a" * 40}
+    client.qb_tasks.return_value = {"b" * 40: {"size": GIB}}
+    p.refresh()
+    fn, kwargs = queue_jobs.pop(0)
+    fn(**kwargs)
+    assert p.qb_batch_status()["total"] == 1 and p.qb_batch_status()["failed"] == 1
+    api.content.assert_called_once_with("8", for_verification=True)
+    p.scheduled()
+    if queue_jobs:
+        fn, kwargs = queue_jobs.pop(0)
+        fn(**kwargs)
+    assert api.content.call_count == 1

@@ -160,6 +160,8 @@ const nextTime = computed(() => schedule.value.next_run?.replace('T', ' ').slice
           <h3>自动化与调度</h3>
           <VSwitch v-model="form.auto" color="primary" label="自动下载"
             hint="关闭时，定时任务仍同步时魔和候选" persistent-hint />
+          <VSwitch v-model="form.auto_verify" color="primary" label="自动核验 qB"
+            hint="同步后分批匹配当前做种的 qB 标签与哈希" persistent-hint />
           <div class="mtb-config__grid">
             <VSelect v-model="form.schedule_mode" :items="modes" label="运行方式" variant="outlined" hide-details />
             <VTextField v-if="scheduleField === 'cron'" v-model="form.cron" label="Cron 表达式"
