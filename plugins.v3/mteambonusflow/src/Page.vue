@@ -22,6 +22,7 @@ const qb = ref({ rows: {} })
 const qbError = ref('')
 const qbNotice = ref('')
 const syncingQB = ref(false)
+const qbAvailable = ref(false)
 const batch = ref({})
 const batchLoading = ref(false)
 const batchStarting = ref(false)
@@ -30,7 +31,7 @@ const pendingQB = computed(() => Object.values(qb.value.rows).filter(row => row.
 const matching = ref('')
 const removing = ref(false)
 const removeTarget = ref(null)
-const checkedSeeds = ref([])
+const checkedSeeds = ref(new Map())
 const removalProgress = ref(0)
 const removalIssues = ref([])
 const addTarget = ref(null)
@@ -55,8 +56,9 @@ const candidateTab = computed(() => tab.value === 'candidates')
 const ready = computed(() => Boolean(view.value.enabled && view.value.revision && view.value.downloader && !view.value.busy))
 const seedActionsBusy = computed(() => syncing.value || view.value.busy || batchActive.value ||
   batchStarting.value || Boolean(matching.value) || removing.value)
-const canRemoveSeeds = computed(() => Boolean(view.value.enabled && qb.value.revision &&
-  qb.value.downloader === view.value.downloader && !seedActionsBusy.value && !syncingQB.value))
+const canSelectSeeds = computed(() => Boolean(view.value.enabled && qb.value.revision &&
+  qb.value.downloader === view.value.downloader && !removing.value))
+const canRemoveSeeds = computed(() => canSelectSeeds.value && qbAvailable.value && !seedActionsBusy.value && !syncingQB.value)
 const ranked = computed(() => new Set((view.value.ranked || []).map(r => r.id)))
 const rows = computed(() => {
   const text = (search.value || '').trim().toLocaleLowerCase()
@@ -79,9 +81,10 @@ const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / 25)))
 const visible = computed(() => rows.value.slice((page.value - 1) * 25, page.value * 25))
 const allVisibleChecked = computed(() => visible.value.length && visible.value.every(r => checked.value.includes(r.id)))
 const eligibleSeeds = computed(() => new Map(rows.value.filter(r => r.qb?.deletable).map(r => [r.id, r])))
-const selectedSeeds = computed(() => checkedSeeds.value.map(id => eligibleSeeds.value.get(id)).filter(Boolean))
+const seedChecked = row => Boolean(row.qb?.deletable && checkedSeeds.value.get(row.id) === row.qb.hash)
+const selectedSeeds = computed(() => [...eligibleSeeds.value.values()].filter(seedChecked))
 const visibleSeedIds = computed(() => [...new Set(visible.value.filter(r => r.qb?.deletable).map(r => r.id))])
-const checkedOnPage = computed(() => visibleSeedIds.value.filter(id => checkedSeeds.value.includes(id)).length)
+const checkedOnPage = computed(() => visibleSeedIds.value.filter(id => seedChecked(eligibleSeeds.value.get(id))).length)
 const columns = computed(() => candidateTab.value || (seedTab.value && qb.value.qb) ? 9 : seedTab.value ? 8 : 7)
 const diagnostics = computed(() => Object.entries(view.value.rejected || {}).map(([reason, n]) => `${reason} ${n}`).join(' · '))
 const timeText = timestamp => timestamp ? new Date(timestamp).toLocaleString() : '尚未同步'
@@ -94,18 +97,23 @@ watch(tab, () => {
 watch(promo, () => { checked.value = [] })
 watch(pages, count => { page.value = Math.min(page.value, count) })
 watch(() => view.value.revision, () => { checked.value = [] })
-watch([search, tagFilter, tab, () => qb.value.revision], () => { checkedSeeds.value = [] })
-watch(eligibleSeeds, byId => { checkedSeeds.value = checkedSeeds.value.filter(id => byId.has(id)) })
+watch([search, tagFilter, tab, () => qb.value.revision], () => { checkedSeeds.value.clear() })
+watch(() => view.value.downloader, () => {
+  qb.value = { rows: {} }
+  qbAvailable.value = false
+})
 
 function checkPage(selected) {
   const ids = new Set(visible.value.map(r => r.id))
   checked.value = selected ? [...new Set([...checked.value, ...ids])] : checked.value.filter(id => !ids.has(id))
 }
 
-function checkSeedPage(selected) {
-  const ids = new Set(visibleSeedIds.value)
-  checkedSeeds.value = selected ? [...new Set([...checkedSeeds.value, ...ids])] :
-    checkedSeeds.value.filter(id => !ids.has(id))
+function checkSeeds(ids, selected) {
+  if (!canSelectSeeds.value) return
+  for (const id of ids) {
+    if (!selected) checkedSeeds.value.delete(id)
+    else if (eligibleSeeds.value.has(id)) checkedSeeds.value.set(id, eligibleSeeds.value.get(id).qb.hash)
+  }
 }
 
 async function load(manual = false, refreshResult = false) {
@@ -123,17 +131,20 @@ async function load(manual = false, refreshResult = false) {
 }
 
 async function loadQB() {
-  if (syncingQB.value || !view.value.downloader) {
-    if (!view.value.downloader) qb.value = { rows: {} }
-    return
-  }
+  const downloader = view.value.downloader
+  if (syncingQB.value || !downloader) return
   syncingQB.value = true
   try {
     const payload = await props.api.get(base + 'seeds/qb')
+    if (view.value.downloader !== downloader) return
+    qbAvailable.value = !payload.busy && !payload.error
     if (payload.busy) return
-    qb.value = payload
     qbError.value = payload.error || ''
-  } catch (err) { qbError.value = apiMessage(err, '读取 qB 标签失败。') }
+    if (qbAvailable.value) qb.value = payload
+  } catch (err) {
+    qbAvailable.value = false
+    qbError.value = apiMessage(err, '读取 qB 标签失败。')
+  }
   finally { syncingQB.value = false }
 }
 
@@ -213,7 +224,7 @@ async function remove(options) {
         removalIssues.value.push({ id: row.id, title: row.title, reason: apiMessage(err, '移除请求失败，请核对 qB 任务。') })
       } finally { removalProgress.value++ }
     }
-    checkedSeeds.value = checkedSeeds.value.filter(id => !submitted.has(id))
+    for (const id of submitted) checkedSeeds.value.delete(id)
     qbNotice.value = `已移除 ${removed} 条 · 待确认 ${pending} 条 · 失败 ${target.rows.length - removed - pending} 条`
     await loadQB()
   } finally {
@@ -306,7 +317,7 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
       <div v-if="seedTab && (qb.qb || batch.state)" class="d-flex flex-wrap align-center ga-3 mb-3">
         <VBtn v-if="qb.qb" color="error" variant="tonal" :disabled="!canRemoveSeeds || !selectedSeeds.length"
           @click="openRemoval(selectedSeeds)">移除所选（{{ selectedSeeds.length }}）</VBtn>
-        <VBtn v-if="selectedSeeds.length" variant="text" :disabled="removing" @click="checkedSeeds = []">清除选择</VBtn>
+        <VBtn v-if="selectedSeeds.length" variant="text" :disabled="removing" @click="checkedSeeds.clear()">清除选择</VBtn>
         <VBtn v-if="qb.qb" variant="outlined" :loading="batchStarting"
           :disabled="seedActionsBusy || !pendingQB"
           @click="startBatch">批量核验（{{ pendingQB }}）</VBtn>
@@ -319,6 +330,9 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
         <VProgressLinear v-if="batchActive" :indeterminate="!batch.total" color="primary"
           :model-value="batch.total ? (batch.matched + batch.failed) / batch.total * 100 : 0" aria-label="核验进度" />
       </div>
+      <p v-if="seedTab && qb.qb && rows.length && !eligibleSeeds.size" class="text-body-2 mb-3">
+        当前列表没有可移除的 qB 任务。可先核验标为「待核验」的种子。
+      </p>
       <template v-if="candidateTab">
         <div class="d-flex flex-wrap align-center ga-3 mb-3">
           <VBtn color="primary" :disabled="!ready || syncing || !checked.length" :loading="adding"
@@ -345,8 +359,8 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
             <th v-if="seedTab && qb.qb">
               <VCheckbox :model-value="checkedOnPage > 0 && checkedOnPage === visibleSeedIds.length"
                 :indeterminate="checkedOnPage > 0 && checkedOnPage < visibleSeedIds.length"
-                :disabled="!canRemoveSeeds || !visibleSeedIds.length" aria-label="选择本页已核验的做种任务"
-                hide-details @update:model-value="checkSeedPage" />
+                :disabled="!canSelectSeeds || !visibleSeedIds.length" aria-label="选择本页已核验的做种任务"
+                hide-details @update:model-value="checkSeeds(visibleSeedIds, $event)" />
             </th>
             <th>种子</th><th>体积</th><th>种龄（周）</th><th>做种人数</th>
             <th v-if="candidateTab">促销</th><th v-if="seedTab">qB 标签</th>
@@ -362,8 +376,9 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
                 <VCheckbox v-model="checked" :value="r.id" :aria-label="'选择 ' + r.title" :disabled="!ready || adding" hide-details />
               </td>
               <td v-if="seedTab && qb.qb">
-                <VCheckbox v-model="checkedSeeds" :value="r.id" :aria-label="'选择 ' + r.title"
-                  :disabled="!canRemoveSeeds || !r.qb?.deletable" hide-details />
+                <VCheckbox :model-value="seedChecked(r)" :aria-label="'选择 ' + r.title"
+                  :disabled="!canSelectSeeds || !r.qb?.deletable" hide-details
+                  @update:model-value="checkSeeds([r.id], $event)" />
               </td>
               <td>{{ r.title }}
                 <VChip v-if="candidateTab && ranked.has(r.id)" class="ma-1" size="small" color="primary">自动入选</VChip>
