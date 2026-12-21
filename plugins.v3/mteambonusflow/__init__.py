@@ -80,7 +80,7 @@ class MTeamBonusFlow(_PluginBase):
     plugin_name = "M-Team 刷魔"
     plugin_desc = "查看 M-Team 账号时魔与做种贡献，按每 GB 新增时魔选种。"
     plugin_icon = "gold.png"
-    plugin_version = "1.2.4"
+    plugin_version = "1.2.5"
     plugin_author = "MTeamBonusFlow contributors"
     author_url = "https://github.com/programmer2Java"
     plugin_config_prefix = "mteambonusflow_"
@@ -285,6 +285,9 @@ class MTeamBonusFlow(_PluginBase):
     def _matches_task(seed, task):
         return bool(task and (task.get("total_size") or task.get("size")) == seed["size"])
 
+    def _seed_snapshot_current(self, snapshot):
+        return bool(snapshot.get("uid")) and snapshot.get("seed_config_revision") == self._revision
+
     @staticmethod
     def _qb_tags(task):
         return {tag.strip() for tag in (task.get("tags") or "").split(",") if tag.strip()}
@@ -315,18 +318,22 @@ class MTeamBonusFlow(_PluginBase):
             client = Downloader(name)
             if not client.qb:
                 return {"rows": {}}
-            tasks = client.qb_tasks()
             snap = self.get_data(self._key()) or {}
+            enabled = self.get_state()
+            current = self._seed_snapshot_current(snap)
+            rows = {}
+            listing = {"downloader": name, "revision": self._revision, "qb": True, "rows": rows,
+                       "requires_sync": enabled and not current}
             uid = snap.get("uid")
             if not uid:
-                return {"qb": True, "rows": {}}
+                return listing
+            tasks = client.qb_tasks()
             orders = self.get_data(self._ledger(uid)) or {}
             verified = self.get_data(self._link_key(uid)) or {}
             seeds = snap.get("seeds", [])
             hints = self._label_hints(tasks)
             source_counts = Counter(self._label_key(seed["title"], seed["size"]) for seed in seeds)
-            valid = self.get_state() and snap.get("seed_config_revision") == self._revision
-            rows = {}
+            valid = enabled and current
             for seed in seeds:
                 torrent_hash = self._seed_hash(seed, orders, verified)
                 task = tasks.get(torrent_hash)
@@ -341,7 +348,7 @@ class MTeamBonusFlow(_PluginBase):
                     tags = sorted(self._qb_tags(hint)) if hint else []
                     rows[seed["id"]] = {"tags": tags, "matched": False, "can_match": valid,
                                          "hint": hint is not None}
-            return {"downloader": name, "revision": self._revision, "qb": True, "rows": rows}
+            return listing
         except BonusError as exc:
             return {"error": str(exc), "rows": {}}
         except Exception as exc:
@@ -353,7 +360,7 @@ class MTeamBonusFlow(_PluginBase):
         if not self.get_state() or self._revision != revision:
             raise HTTPException(409, "插件配置已变化，请重新同步")
         snapshot = self.get_data(self._key()) or {}
-        if snapshot.get("seed_config_revision") != revision or not snapshot.get("uid"):
+        if not self._seed_snapshot_current(snapshot):
             raise HTTPException(409, "请先同步当前 M-Team 账号")
         return snapshot
 

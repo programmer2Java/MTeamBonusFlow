@@ -50,12 +50,14 @@ const resultsText = { added: '已添加', skipped: '已跳过', failed: '待核�
 const base = 'plugin/MTeamBonusFlow/'
 let timer
 let batchTimer
+let syncAttemptedRevision
 
 const seedTab = computed(() => tab.value === 'seeds')
 const candidateTab = computed(() => tab.value === 'candidates')
 const ready = computed(() => Boolean(view.value.enabled && view.value.revision && view.value.downloader && !view.value.busy))
 const seedActionsBusy = computed(() => syncing.value || view.value.busy || batchActive.value ||
   batchStarting.value || Boolean(matching.value) || removing.value)
+const waitingForSync = computed(() => (view.value.retry_after || 0) * 1000 > Date.now())
 const canSelectSeeds = computed(() => Boolean(view.value.enabled && qb.value.revision &&
   qb.value.downloader === view.value.downloader && !removing.value))
 const canRemoveSeeds = computed(() => canSelectSeeds.value && qbAvailable.value && !seedActionsBusy.value && !syncingQB.value)
@@ -269,6 +271,14 @@ async function update(manual = false) {
   await load(manual)
   if (seedTab.value) {
     await loadQB()
+    if (qb.value.requires_sync && qbAvailable.value && view.value.enabled && !seedActionsBusy.value &&
+        !waitingForSync.value && syncAttemptedRevision !== qb.value.revision) {
+      syncAttemptedRevision = qb.value.revision
+      if (!manual) {
+        await load(true)
+        await loadQB()
+      }
+    }
     await loadBatch()
   }
 }
@@ -330,7 +340,12 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
         <VProgressLinear v-if="batchActive" :indeterminate="!batch.total" color="primary"
           :model-value="batch.total ? (batch.matched + batch.failed) / batch.total * 100 : 0" aria-label="核验进度" />
       </div>
-      <p v-if="seedTab && qb.qb && rows.length && !eligibleSeeds.size" class="text-body-2 mb-3">
+      <p v-if="seedTab && qb.requires_sync" class="text-body-2 mb-3" role="status">
+        {{ syncing ? '正在同步当前做种，同步完成后可操作已匹配的任务。' : waitingForSync
+          ? '站点限制了同步请求，请在退避结束后点击「立即同步并预览」。'
+          : '请点击「立即同步并预览」，同步后即可勾选和移除已匹配的任务。' }}
+      </p>
+      <p v-else-if="seedTab && qb.qb && rows.length && !eligibleSeeds.size" class="text-body-2 mb-3">
         当前列表没有可移除的 qB 任务。可先核验标为「待核验」的种子。
       </p>
       <template v-if="candidateTab">
@@ -402,6 +417,7 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
                   @click="openRemoval([r])">移除</VBtn>
                 <VBtn v-else-if="r.qb?.can_match" size="small" variant="text" :loading="matching === r.id"
                   :disabled="seedActionsBusy" @click="match(r)">核验 qB</VBtn>
+                <span v-else-if="qb.requires_sync && r.qb?.matched" class="text-caption">待同步</span>
               </td>
             </tr>
           </template>

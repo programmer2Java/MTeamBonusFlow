@@ -127,6 +127,31 @@ def test_refresh_schedule_and_restart(runtime):
     assert not restarted.status()["pending"]
 
 
+def test_qb_cached_labels_require_resync_after_restart(runtime):
+    make, api, client, _ = runtime
+    torrent_hash = "a" * 40
+    api.seeding.return_value = {"9": dict(row(9), info_hash=torrent_hash)}
+    client.qb_tasks.return_value = {torrent_hash: {"tags": "收藏", "size": GIB}}
+    original = make()
+    assert original.seed_qb_tasks()["requires_sync"]
+    original.refresh()
+    assert original.seed_qb_tasks()["rows"]["9"]["deletable"]
+
+    restarted = make()
+    cached = restarted.seed_qb_tasks()
+    assert cached["requires_sync"]
+    assert cached["rows"]["9"]["tags"] == ["收藏"]
+    assert cached["rows"]["9"]["matched"] and not cached["rows"]["9"]["deletable"]
+    with pytest.raises(HTTPException, match="请先同步当前 M-Team 账号"):
+        restarted.remove_qb_torrent(plugin.QBRemoval(revision=cached["revision"], id="9", torrent_hash=torrent_hash))
+
+    restarted.refresh()
+    current = restarted.seed_qb_tasks()
+    assert not current["requires_sync"] and current["rows"]["9"]["deletable"]
+    client.add.assert_not_called()
+    client.remove.assert_not_called()
+
+
 def test_rate_limit_and_unavailable_scale(runtime):
     make, api, client, _ = runtime
     p = make()
