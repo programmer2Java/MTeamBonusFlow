@@ -80,7 +80,7 @@ class MTeamBonusFlow(_PluginBase):
     plugin_name = "M-Team 刷魔"
     plugin_desc = "查看 M-Team 账号时魔与做种贡献，按每 GB 新增时魔选种。"
     plugin_icon = "gold.png"
-    plugin_version = "1.2.2"
+    plugin_version = "1.2.3"
     plugin_author = "MTeamBonusFlow contributors"
     author_url = "https://github.com/programmer2Java"
     plugin_config_prefix = "mteambonusflow_"

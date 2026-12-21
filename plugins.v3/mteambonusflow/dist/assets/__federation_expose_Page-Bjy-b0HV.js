@@ -44,17 +44,24 @@ function apiMessage(error, fallback) {
   return typeof detail === 'string' ? detail : (error?.message || fallback)
 }
 
-const {toDisplayString:_toDisplayString$1,createElementVNode:_createElementVNode$1,unref:_unref$1,openBlock:_openBlock$1,createElementBlock:_createElementBlock$1,createCommentVNode:_createCommentVNode$1,createTextVNode:_createTextVNode$1,resolveComponent:_resolveComponent$1,withCtx:_withCtx$1,createBlock:_createBlock$1,createVNode:_createVNode$1} = await importShared('vue');
+const {toDisplayString:_toDisplayString$1,createElementVNode:_createElementVNode$1,renderList:_renderList$1,Fragment:_Fragment$1,openBlock:_openBlock$1,createElementBlock:_createElementBlock$1,createTextVNode:_createTextVNode$1,resolveComponent:_resolveComponent$1,withCtx:_withCtx$1,createBlock:_createBlock$1,createCommentVNode:_createCommentVNode$1,unref:_unref$1,createVNode:_createVNode$1} = await importShared('vue');
 
 
-const _hoisted_1$1 = {
-  key: 0,
-  class: "text-body-2 mt-1"
-};
-const _hoisted_2$1 = { key: 3 };
+const _hoisted_1$1 = { class: "mb-2" };
+const _hoisted_2$1 = { class: "ps-5 mb-3" };
 const _hoisted_3$1 = {
-  key: 4,
+  key: 1,
   class: "text-body-2"
+};
+const _hoisted_4$1 = { key: 2 };
+const _hoisted_5$1 = {
+  key: 3,
+  class: "text-body-2"
+};
+const _hoisted_6$1 = {
+  key: 4,
+  class: "text-body-2 mt-2",
+  role: "status"
 };
 
 const {ref: ref$1,watch: watch$1} = await importShared('vue');
@@ -62,7 +69,7 @@ const {ref: ref$1,watch: watch$1} = await importShared('vue');
 
 const _sfc_main$1 = {
   __name: 'RemoveSeedDialog',
-  props: { target: Object, busy: Boolean },
+  props: { rows: Array, busy: Boolean, disabled: Boolean, progress: Number },
   emits: ['close', 'remove'],
   setup(__props, { emit: __emit }) {
 
@@ -71,7 +78,7 @@ const emit = __emit;
 const files = ref$1(false);
 const fileConfirmation = ref$1(false);
 
-watch$1(() => props.target, () => {
+watch$1(() => props.rows, () => {
   files.value = false;
   fileConfirmation.value = false;
 });
@@ -85,6 +92,7 @@ function remove() {
 }
 
 return (_ctx, _cache) => {
+  const _component_VChip = _resolveComponent$1("VChip");
   const _component_VAlert = _resolveComponent$1("VAlert");
   const _component_VCheckbox = _resolveComponent$1("VCheckbox");
   const _component_VCardText = _resolveComponent$1("VCardText");
@@ -95,9 +103,10 @@ return (_ctx, _cache) => {
   const _component_VDialog = _resolveComponent$1("VDialog");
 
   return (_openBlock$1(), _createBlock$1(_component_VDialog, {
-    "model-value": Boolean(__props.target),
+    "model-value": Boolean(__props.rows?.length),
     persistent: __props.busy,
     "max-width": "520",
+    scrollable: "",
     "onUpdate:modelValue": _cache[2] || (_cache[2] = value => { if (!value) emit('close'); })
   }, {
     default: _withCtx$1(() => [
@@ -107,37 +116,77 @@ return (_ctx, _cache) => {
         default: _withCtx$1(() => [
           _createVNode$1(_component_VCardText, null, {
             default: _withCtx$1(() => [
-              _createElementVNode$1("p", null, _toDisplayString$1(__props.target?.title), 1),
-              (__props.target?.gain != null)
-                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_1$1, "预计减少 " + _toDisplayString$1(_unref$1(formatNumber)(__props.target.gain, 6)) + " 时魔/小时", 1))
-                : _createCommentVNode$1("", true),
-              (__props.target?.hr)
+              _createElementVNode$1("p", _hoisted_1$1, "将移除 " + _toDisplayString$1(__props.rows?.length ?? 0) + " 条 qB 任务。", 1),
+              _createElementVNode$1("ul", _hoisted_2$1, [
+                (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(__props.rows, (row) => {
+                  return (_openBlock$1(), _createElementBlock$1("li", {
+                    key: row.id,
+                    class: "mb-2 text-break"
+                  }, [
+                    _createTextVNode$1(_toDisplayString$1(row.title) + " ", 1),
+                    (_openBlock$1(true), _createElementBlock$1(_Fragment$1, null, _renderList$1(row.tags, (tag) => {
+                      return (_openBlock$1(), _createBlock$1(_component_VChip, {
+                        key: tag,
+                        class: "ms-1",
+                        size: "small",
+                        variant: "tonal"
+                      }, {
+                        default: _withCtx$1(() => [
+                          _createTextVNode$1(_toDisplayString$1(tag), 1)
+                        ]),
+                        _: 2
+                      }, 1024))
+                    }), 128)),
+                    (row.hr)
+                      ? (_openBlock$1(), _createBlock$1(_component_VChip, {
+                          key: 0,
+                          class: "ms-1",
+                          size: "small",
+                          color: "warning"
+                        }, {
+                          default: _withCtx$1(() => [...(_cache[3] || (_cache[3] = [
+                            _createTextVNode$1("H&R", -1)
+                          ]))]),
+                          _: 1
+                        }))
+                      : _createCommentVNode$1("", true),
+                    (__props.rows.length === 1 && row.gain != null)
+                      ? (_openBlock$1(), _createElementBlock$1("div", _hoisted_3$1, " 预计减少 " + _toDisplayString$1(_unref$1(formatNumber)(row.gain, 6)) + " 时魔/小时 ", 1))
+                      : _createCommentVNode$1("", true)
+                  ]))
+                }), 128))
+              ]),
+              (__props.rows?.some(row => row.hr))
                 ? (_openBlock$1(), _createBlock$1(_component_VAlert, {
-                    key: 1,
+                    key: 0,
                     type: "warning",
                     variant: "tonal",
                     class: "my-2"
                   }, {
-                    default: _withCtx$1(() => [...(_cache[3] || (_cache[3] = [
-                      _createTextVNode$1(" 此种子带有 H&R，移除后请留意站点保种要求。 ", -1)
+                    default: _withCtx$1(() => [...(_cache[4] || (_cache[4] = [
+                      _createTextVNode$1(" 所选任务含 H&R 种子，请留意站点保种要求。 ", -1)
                     ]))]),
                     _: 1
                   }))
                 : _createCommentVNode$1("", true),
               (!fileConfirmation.value)
                 ? (_openBlock$1(), _createBlock$1(_component_VCheckbox, {
-                    key: 2,
+                    key: 1,
                     modelValue: files.value,
                     "onUpdate:modelValue": _cache[0] || (_cache[0] = $event => ((files).value = $event)),
                     label: "同时删除下载文件",
+                    disabled: __props.busy,
                     "hide-details": ""
-                  }, null, 8, ["modelValue"]))
+                  }, null, 8, ["modelValue", "disabled"]))
                 : _createCommentVNode$1("", true),
               (fileConfirmation.value)
-                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_2$1, "确认从 qB 下载器移除该任务并删除下载文件？"))
+                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_4$1, "确认从 qB 下载器移除以上任务并删除下载文件？"))
                 : (!files.value)
-                  ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_3$1, "保留已下载的文件。"))
-                  : _createCommentVNode$1("", true)
+                  ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_5$1, "保留已下载的文件。"))
+                  : _createCommentVNode$1("", true),
+              (__props.busy)
+                ? (_openBlock$1(), _createElementBlock$1("p", _hoisted_6$1, "已处理 " + _toDisplayString$1(__props.progress) + " / " + _toDisplayString$1(__props.rows?.length ?? 0) + " 条", 1))
+                : _createCommentVNode$1("", true)
             ]),
             _: 1
           }),
@@ -148,7 +197,7 @@ return (_ctx, _cache) => {
                 disabled: __props.busy,
                 onClick: _cache[1] || (_cache[1] = $event => (emit('close')))
               }, {
-                default: _withCtx$1(() => [...(_cache[4] || (_cache[4] = [
+                default: _withCtx$1(() => [...(_cache[5] || (_cache[5] = [
                   _createTextVNode$1("取消", -1)
                 ]))]),
                 _: 1
@@ -156,13 +205,14 @@ return (_ctx, _cache) => {
               _createVNode$1(_component_VBtn, {
                 color: "error",
                 loading: __props.busy,
+                disabled: __props.disabled,
                 onClick: remove
               }, {
                 default: _withCtx$1(() => [
                   _createTextVNode$1(_toDisplayString$1(fileConfirmation.value ? '确认删除任务和文件' : files.value ? '继续' : '仅移除任务'), 1)
                 ]),
                 _: 1
-              }, 8, ["loading"])
+              }, 8, ["loading", "disabled"])
             ]),
             _: 1
           })
@@ -194,12 +244,12 @@ const _hoisted_5 = {
 const _hoisted_6 = { key: 0 };
 const _hoisted_7 = { class: "d-flex flex-wrap align-center ga-3 my-4" };
 const _hoisted_8 = {
-  key: 5,
+  key: 6,
   class: "d-flex flex-wrap align-center ga-3 mb-3"
 };
-const _hoisted_9 = { key: 1 };
-const _hoisted_10 = { key: 2 };
-const _hoisted_11 = { key: 3 };
+const _hoisted_9 = { key: 3 };
+const _hoisted_10 = { key: 4 };
+const _hoisted_11 = { key: 5 };
 const _hoisted_12 = { class: "d-flex flex-wrap align-center ga-3 mb-3" };
 const _hoisted_13 = { key: 0 };
 const _hoisted_14 = {
@@ -211,7 +261,7 @@ const _hoisted_15 = {
   class: "text-body-2 mb-2"
 };
 const _hoisted_16 = {
-  key: 7,
+  key: 8,
   class: "my-2"
 };
 const _hoisted_17 = { key: 0 };
@@ -219,26 +269,28 @@ const _hoisted_18 = { key: 1 };
 const _hoisted_19 = { key: 2 };
 const _hoisted_20 = { key: 3 };
 const _hoisted_21 = { key: 4 };
-const _hoisted_22 = { key: 0 };
-const _hoisted_23 = ["colspan"];
-const _hoisted_24 = { key: 0 };
-const _hoisted_25 = ["title"];
+const _hoisted_22 = { key: 5 };
+const _hoisted_23 = { key: 0 };
+const _hoisted_24 = ["colspan"];
+const _hoisted_25 = { key: 0 };
 const _hoisted_26 = { key: 1 };
-const _hoisted_27 = { key: 2 };
-const _hoisted_28 = {
+const _hoisted_27 = ["title"];
+const _hoisted_28 = { key: 2 };
+const _hoisted_29 = { key: 3 };
+const _hoisted_30 = {
   key: 0,
   class: "text-caption",
   title: "可通过站点哈希核验 qB 任务"
 };
-const _hoisted_29 = { key: 1 };
-const _hoisted_30 = { key: 3 };
-const _hoisted_31 = { key: 4 };
-const _hoisted_32 = { key: 5 };
-const _hoisted_33 = {
-  key: 8,
+const _hoisted_31 = { key: 1 };
+const _hoisted_32 = { key: 4 };
+const _hoisted_33 = { key: 5 };
+const _hoisted_34 = { key: 6 };
+const _hoisted_35 = {
+  key: 9,
   class: "my-3"
 };
-const _hoisted_34 = { class: "mb-3" };
+const _hoisted_36 = { class: "mb-3" };
 
 const {ref,computed,onMounted,onUnmounted,watch} = await importShared('vue');
 
@@ -276,6 +328,9 @@ const pendingQB = computed(() => Object.values(qb.value.rows).filter(row => row.
 const matching = ref('');
 const removing = ref(false);
 const removeTarget = ref(null);
+const checkedSeeds = ref([]);
+const removalProgress = ref(0);
+const removalIssues = ref([]);
 const addTarget = ref(null);
 const extraTags = ref('');
 const promo = ref('all');
@@ -295,6 +350,10 @@ let batchTimer;
 const seedTab = computed(() => tab.value === 'seeds');
 const candidateTab = computed(() => tab.value === 'candidates');
 const ready = computed(() => Boolean(view.value.enabled && view.value.revision && view.value.downloader && !view.value.busy));
+const seedActionsBusy = computed(() => syncing.value || view.value.busy || batchActive.value ||
+  batchStarting.value || Boolean(matching.value) || removing.value);
+const canRemoveSeeds = computed(() => Boolean(view.value.enabled && qb.value.revision &&
+  qb.value.downloader === view.value.downloader && !seedActionsBusy.value && !syncingQB.value));
 const ranked = computed(() => new Set((view.value.ranked || []).map(r => r.id)));
 const rows = computed(() => {
   const text = (search.value || '').trim().toLocaleLowerCase();
@@ -316,7 +375,11 @@ const rows = computed(() => {
 const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / 25)));
 const visible = computed(() => rows.value.slice((page.value - 1) * 25, page.value * 25));
 const allVisibleChecked = computed(() => visible.value.length && visible.value.every(r => checked.value.includes(r.id)));
-const columns = computed(() => candidateTab.value ? 9 : tab.value === 'pending' ? 7 : 8);
+const eligibleSeeds = computed(() => new Map(rows.value.filter(r => r.qb?.deletable).map(r => [r.id, r])));
+const selectedSeeds = computed(() => checkedSeeds.value.map(id => eligibleSeeds.value.get(id)).filter(Boolean));
+const visibleSeedIds = computed(() => [...new Set(visible.value.filter(r => r.qb?.deletable).map(r => r.id))]);
+const checkedOnPage = computed(() => visibleSeedIds.value.filter(id => checkedSeeds.value.includes(id)).length);
+const columns = computed(() => candidateTab.value || (seedTab.value && qb.value.qb) ? 9 : seedTab.value ? 8 : 7);
 const diagnostics = computed(() => Object.entries(view.value.rejected || {}).map(([reason, n]) => `${reason} ${n}`).join(' · '));
 const timeText = timestamp => timestamp ? new Date(timestamp).toLocaleString() : '尚未同步';
 watch([tab, search, sort, descending, group, promo, tagFilter, groupTags], () => { page.value = 1; });
@@ -328,10 +391,18 @@ watch(tab, () => {
 watch(promo, () => { checked.value = []; });
 watch(pages, count => { page.value = Math.min(page.value, count); });
 watch(() => view.value.revision, () => { checked.value = []; });
+watch([search, tagFilter, tab, () => qb.value.revision], () => { checkedSeeds.value = []; });
+watch(eligibleSeeds, byId => { checkedSeeds.value = checkedSeeds.value.filter(id => byId.has(id)); });
 
 function checkPage(selected) {
   const ids = new Set(visible.value.map(r => r.id));
   checked.value = selected ? [...new Set([...checked.value, ...ids])] : checked.value.filter(id => !ids.has(id));
+}
+
+function checkSeedPage(selected) {
+  const ids = new Set(visibleSeedIds.value);
+  checkedSeeds.value = selected ? [...new Set([...checkedSeeds.value, ...ids])] :
+    checkedSeeds.value.filter(id => !ids.has(id));
 }
 
 async function load(manual = false, refreshResult = false) {
@@ -401,24 +472,48 @@ async function match(row) {
   finally { matching.value = ''; }
 }
 
-function openRemoval(row) {
-  removeTarget.value = { ...row, ...row.qb, revision: qb.value.revision };
+function openRemoval(seeds) {
+  if (!canRemoveSeeds.value || !seeds.length) return
+  removeTarget.value = { rows: seeds.map(row => ({ ...row, ...row.qb })), revision: qb.value.revision };
 }
 
 async function remove(options) {
-  if (!removeTarget.value || removing.value) return
+  if (!removeTarget.value || !canRemoveSeeds.value) return
   const target = removeTarget.value;
+  if (target.revision !== qb.value.revision) {
+    qbError.value = '下载器配置已变化，请重新选择要移除的种子。';
+    removeTarget.value = null;
+    return
+  }
   removing.value = true;
+  removalProgress.value = 0;
+  removalIssues.value = [];
   qbError.value = '';
   qbNotice.value = '';
+  const submitted = new Set();
+  let removed = 0;
+  let pending = 0;
   try {
-    const result = await props.api.post(base + 'seeds/qb/remove', {
-      ...options, id: target.id, revision: target.revision, torrent_hash: target.hash,
-    });
-    qbNotice.value = result.message || `已从 qB 移除「${target.title}」`;
+    for (const row of target.rows) {
+      try {
+        const result = await props.api.post(base + 'seeds/qb/remove', {
+          ...options, id: row.id, revision: target.revision, torrent_hash: row.hash,
+        });
+        submitted.add(row.id);
+        if (result.state === 'removed') {
+          removed++;
+        } else {
+          pending++;
+          removalIssues.value.push({ id: row.id, title: row.title, reason: result.message || '等待 qB 确认' });
+        }
+      } catch (err) {
+        removalIssues.value.push({ id: row.id, title: row.title, reason: apiMessage(err, '移除请求失败，请核对 qB 任务。') });
+      } finally { removalProgress.value++; }
+    }
+    checkedSeeds.value = checkedSeeds.value.filter(id => !submitted.has(id));
+    qbNotice.value = `已移除 ${removed} 条 · 待确认 ${pending} 条 · 失败 ${target.rows.length - removed - pending} 条`;
     await loadQB();
-  } catch (err) { qbError.value = apiMessage(err, '移除请求失败，请刷新后核对任务。'); }
-  finally {
+  } finally {
     removeTarget.value = null;
     removing.value = false;
   }
@@ -491,24 +586,24 @@ return (_ctx, _cache) => {
         default: _withCtx(() => [
           _createElementVNode("div", _hoisted_1, [
             _createElementVNode("div", null, [
-              _cache[16] || (_cache[16] = _createElementVNode("small", null, "官方时魔 / 小时", -1)),
+              _cache[19] || (_cache[19] = _createElementVNode("small", null, "官方时魔 / 小时", -1)),
               _createElementVNode("div", _hoisted_2, _toDisplayString(_unref(formatNumber)(view.value.hourly)), 1)
             ]),
             _createElementVNode("div", null, [
-              _cache[17] || (_cache[17] = _createElementVNode("small", null, "魔力余额", -1)),
+              _cache[20] || (_cache[20] = _createElementVNode("small", null, "魔力余额", -1)),
               _createElementVNode("div", _hoisted_3, _toDisplayString(_unref(formatNumber)(view.value.balance)), 1)
             ]),
             _createElementVNode("div", null, [
-              _cache[18] || (_cache[18] = _createElementVNode("small", null, "上次同步", -1)),
+              _cache[21] || (_cache[21] = _createElementVNode("small", null, "上次同步", -1)),
               _createElementVNode("div", null, _toDisplayString(timeText(view.value.synced)), 1)
             ]),
             _createVNode(_component_VBtn, {
               color: "primary",
               loading: syncing.value || view.value.busy,
-              disabled: !view.value.enabled || adding.value,
+              disabled: !view.value.enabled || adding.value || removing.value,
               onClick: _cache[0] || (_cache[0] = $event => (update(true)))
             }, {
-              default: _withCtx(() => [...(_cache[19] || (_cache[19] = [
+              default: _withCtx(() => [...(_cache[22] || (_cache[22] = [
                 _createTextVNode("立即同步并预览", -1)
               ]))]),
               _: 1
@@ -647,14 +742,57 @@ return (_ctx, _cache) => {
                 _: 1
               }))
             : _createCommentVNode("", true),
+          (seedTab.value && removalIssues.value.length)
+            ? (_openBlock(), _createBlock(_component_VAlert, {
+                key: 5,
+                type: "warning",
+                class: "mb-3"
+              }, {
+                default: _withCtx(() => [
+                  (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(removalIssues.value, (issue) => {
+                    return (_openBlock(), _createElementBlock("div", {
+                      key: issue.id
+                    }, _toDisplayString(issue.title) + " · " + _toDisplayString(issue.reason), 1))
+                  }), 128))
+                ]),
+                _: 1
+              }))
+            : _createCommentVNode("", true),
           (seedTab.value && (qb.value.qb || batch.value.state))
             ? (_openBlock(), _createElementBlock("div", _hoisted_8, [
                 (qb.value.qb)
                   ? (_openBlock(), _createBlock(_component_VBtn, {
                       key: 0,
+                      color: "error",
+                      variant: "tonal",
+                      disabled: !canRemoveSeeds.value || !selectedSeeds.value.length,
+                      onClick: _cache[9] || (_cache[9] = $event => (openRemoval(selectedSeeds.value)))
+                    }, {
+                      default: _withCtx(() => [
+                        _createTextVNode("移除所选（" + _toDisplayString(selectedSeeds.value.length) + "）", 1)
+                      ]),
+                      _: 1
+                    }, 8, ["disabled"]))
+                  : _createCommentVNode("", true),
+                (selectedSeeds.value.length)
+                  ? (_openBlock(), _createBlock(_component_VBtn, {
+                      key: 1,
+                      variant: "text",
+                      disabled: removing.value,
+                      onClick: _cache[10] || (_cache[10] = $event => (checkedSeeds.value = []))
+                    }, {
+                      default: _withCtx(() => [...(_cache[23] || (_cache[23] = [
+                        _createTextVNode("清除选择", -1)
+                      ]))]),
+                      _: 1
+                    }, 8, ["disabled"]))
+                  : _createCommentVNode("", true),
+                (qb.value.qb)
+                  ? (_openBlock(), _createBlock(_component_VBtn, {
+                      key: 2,
                       variant: "outlined",
                       loading: batchStarting.value,
-                      disabled: batchActive.value || view.value.busy || !pendingQB.value || Boolean(matching.value) || removing.value,
+                      disabled: seedActionsBusy.value || !pendingQB.value,
                       onClick: startBatch
                     }, {
                       default: _withCtx(() => [
@@ -673,7 +811,7 @@ return (_ctx, _cache) => {
                   : _createCommentVNode("", true),
                 (batchActive.value)
                   ? (_openBlock(), _createBlock(_component_VProgressLinear, {
-                      key: 4,
+                      key: 6,
                       indeterminate: !batch.value.total,
                       color: "primary",
                       "model-value": batch.value.total ? (batch.value.matched + batch.value.failed) / batch.value.total * 100 : 0,
@@ -683,13 +821,13 @@ return (_ctx, _cache) => {
               ]))
             : _createCommentVNode("", true),
           (candidateTab.value)
-            ? (_openBlock(), _createElementBlock(_Fragment, { key: 6 }, [
+            ? (_openBlock(), _createElementBlock(_Fragment, { key: 7 }, [
                 _createElementVNode("div", _hoisted_12, [
                   _createVNode(_component_VBtn, {
                     color: "primary",
                     disabled: !ready.value || syncing.value || !checked.value.length,
                     loading: adding.value,
-                    onClick: _cache[9] || (_cache[9] = $event => (openAdd(checked.value)))
+                    onClick: _cache[11] || (_cache[11] = $event => (openAdd(checked.value)))
                   }, {
                     default: _withCtx(() => [
                       _createTextVNode("添加所选（" + _toDisplayString(checked.value.length) + "）", 1)
@@ -744,23 +882,35 @@ return (_ctx, _cache) => {
                         }, null, 8, ["model-value", "disabled"])
                       ]))
                     : _createCommentVNode("", true),
-                  _cache[20] || (_cache[20] = _createElementVNode("th", null, "种子", -1)),
-                  _cache[21] || (_cache[21] = _createElementVNode("th", null, "体积", -1)),
-                  _cache[22] || (_cache[22] = _createElementVNode("th", null, "种龄（周）", -1)),
-                  _cache[23] || (_cache[23] = _createElementVNode("th", null, "做种人数", -1)),
+                  (seedTab.value && qb.value.qb)
+                    ? (_openBlock(), _createElementBlock("th", _hoisted_18, [
+                        _createVNode(_component_VCheckbox, {
+                          "model-value": checkedOnPage.value > 0 && checkedOnPage.value === visibleSeedIds.value.length,
+                          indeterminate: checkedOnPage.value > 0 && checkedOnPage.value < visibleSeedIds.value.length,
+                          disabled: !canRemoveSeeds.value || !visibleSeedIds.value.length,
+                          "aria-label": "选择本页已核验的做种任务",
+                          "hide-details": "",
+                          "onUpdate:modelValue": checkSeedPage
+                        }, null, 8, ["model-value", "indeterminate", "disabled"])
+                      ]))
+                    : _createCommentVNode("", true),
+                  _cache[24] || (_cache[24] = _createElementVNode("th", null, "种子", -1)),
+                  _cache[25] || (_cache[25] = _createElementVNode("th", null, "体积", -1)),
+                  _cache[26] || (_cache[26] = _createElementVNode("th", null, "种龄（周）", -1)),
+                  _cache[27] || (_cache[27] = _createElementVNode("th", null, "做种人数", -1)),
                   (candidateTab.value)
-                    ? (_openBlock(), _createElementBlock("th", _hoisted_18, "促销"))
+                    ? (_openBlock(), _createElementBlock("th", _hoisted_19, "促销"))
                     : _createCommentVNode("", true),
                   (seedTab.value)
-                    ? (_openBlock(), _createElementBlock("th", _hoisted_19, "qB 标签"))
+                    ? (_openBlock(), _createElementBlock("th", _hoisted_20, "qB 标签"))
                     : _createCommentVNode("", true),
                   _createElementVNode("th", null, _toDisplayString(tab.value === 'seeds' ? '贡献 / 小时' : '预计新增 / 小时'), 1),
-                  _cache[24] || (_cache[24] = _createElementVNode("th", null, "每 GiB 时魔", -1)),
+                  _cache[28] || (_cache[28] = _createElementVNode("th", null, "每 GiB 时魔", -1)),
                   (tab.value === 'pending')
-                    ? (_openBlock(), _createElementBlock("th", _hoisted_20, "进度"))
+                    ? (_openBlock(), _createElementBlock("th", _hoisted_21, "进度"))
                     : _createCommentVNode("", true),
                   (candidateTab.value || seedTab.value)
-                    ? (_openBlock(), _createElementBlock("th", _hoisted_21, "操作"))
+                    ? (_openBlock(), _createElementBlock("th", _hoisted_22, "操作"))
                     : _createCommentVNode("", true)
                 ])
               ]),
@@ -770,22 +920,34 @@ return (_ctx, _cache) => {
                     key: `${r.id}/${r.group || ''}`
                   }, [
                     (r.group && r.group !== visible.value[index - 1]?.group)
-                      ? (_openBlock(), _createElementBlock("tr", _hoisted_22, [
+                      ? (_openBlock(), _createElementBlock("tr", _hoisted_23, [
                           _createElementVNode("th", {
                             colspan: columns.value,
                             scope: "rowgroup"
-                          }, _toDisplayString(r.group), 9, _hoisted_23)
+                          }, _toDisplayString(r.group), 9, _hoisted_24)
                         ]))
                       : _createCommentVNode("", true),
                     _createElementVNode("tr", null, [
                       (candidateTab.value)
-                        ? (_openBlock(), _createElementBlock("td", _hoisted_24, [
+                        ? (_openBlock(), _createElementBlock("td", _hoisted_25, [
                             _createVNode(_component_VCheckbox, {
                               modelValue: checked.value,
-                              "onUpdate:modelValue": _cache[10] || (_cache[10] = $event => ((checked).value = $event)),
+                              "onUpdate:modelValue": _cache[12] || (_cache[12] = $event => ((checked).value = $event)),
                               value: r.id,
                               "aria-label": '选择 ' + r.title,
                               disabled: !ready.value || adding.value,
+                              "hide-details": ""
+                            }, null, 8, ["modelValue", "value", "aria-label", "disabled"])
+                          ]))
+                        : _createCommentVNode("", true),
+                      (seedTab.value && qb.value.qb)
+                        ? (_openBlock(), _createElementBlock("td", _hoisted_26, [
+                            _createVNode(_component_VCheckbox, {
+                              modelValue: checkedSeeds.value,
+                              "onUpdate:modelValue": _cache[13] || (_cache[13] = $event => ((checkedSeeds).value = $event)),
+                              value: r.id,
+                              "aria-label": '选择 ' + r.title,
+                              disabled: !canRemoveSeeds.value || !r.qb?.deletable,
                               "hide-details": ""
                             }, null, 8, ["modelValue", "value", "aria-label", "disabled"])
                           ]))
@@ -799,7 +961,7 @@ return (_ctx, _cache) => {
                               size: "small",
                               color: "primary"
                             }, {
-                              default: _withCtx(() => [...(_cache[25] || (_cache[25] = [
+                              default: _withCtx(() => [...(_cache[29] || (_cache[29] = [
                                 _createTextVNode("自动入选", -1)
                               ]))]),
                               _: 1
@@ -811,7 +973,7 @@ return (_ctx, _cache) => {
                               class: "ma-1",
                               size: "small"
                             }, {
-                              default: _withCtx(() => [...(_cache[26] || (_cache[26] = [
+                              default: _withCtx(() => [...(_cache[30] || (_cache[30] = [
                                 _createTextVNode("曾手动移除", -1)
                               ]))]),
                               _: 1
@@ -821,11 +983,11 @@ return (_ctx, _cache) => {
                       _createElementVNode("td", {
                         class: "text-no-wrap",
                         title: `${_unref(formatNumber)(r.size, 0)} B`
-                      }, _toDisplayString(_unref(formatBytes)(r.size)), 9, _hoisted_25),
+                      }, _toDisplayString(_unref(formatBytes)(r.size)), 9, _hoisted_27),
                       _createElementVNode("td", null, _toDisplayString(_unref(formatNumber)(r.age, 1)), 1),
                       _createElementVNode("td", null, _toDisplayString(r.seeders ?? '—'), 1),
                       (candidateTab.value)
-                        ? (_openBlock(), _createElementBlock("td", _hoisted_26, [
+                        ? (_openBlock(), _createElementBlock("td", _hoisted_28, [
                             _createVNode(_component_VChip, {
                               size: "small",
                               color: r.free ? 'success' : undefined
@@ -838,7 +1000,7 @@ return (_ctx, _cache) => {
                           ]))
                         : _createCommentVNode("", true),
                       (seedTab.value)
-                        ? (_openBlock(), _createElementBlock("td", _hoisted_27, [
+                        ? (_openBlock(), _createElementBlock("td", _hoisted_29, [
                             (_openBlock(true), _createElementBlock(_Fragment, null, _renderList(r.qb?.tags ?? [], (tag) => {
                               return (_openBlock(), _createBlock(_component_VChip, {
                                 key: tag,
@@ -853,26 +1015,26 @@ return (_ctx, _cache) => {
                               }, 1032, ["variant"]))
                             }), 128)),
                             (r.qb?.can_match)
-                              ? (_openBlock(), _createElementBlock("span", _hoisted_28, _toDisplayString(r.qb.hint && !r.qb.tags.length ? '无标签 · 待核验' : '待核验'), 1))
+                              ? (_openBlock(), _createElementBlock("span", _hoisted_30, _toDisplayString(r.qb.hint && !r.qb.tags.length ? '无标签 · 待核验' : '待核验'), 1))
                               : (!r.qb?.tags?.length)
-                                ? (_openBlock(), _createElementBlock("span", _hoisted_29, _toDisplayString(r.qb?.matched ? '无标签' : '—'), 1))
+                                ? (_openBlock(), _createElementBlock("span", _hoisted_31, _toDisplayString(r.qb?.matched ? '无标签' : '—'), 1))
                                 : _createCommentVNode("", true)
                           ]))
                         : _createCommentVNode("", true),
                       _createElementVNode("td", null, _toDisplayString(_unref(formatNumber)(r.gain, 6)), 1),
                       _createElementVNode("td", null, _toDisplayString(_unref(formatNumber)(r.density, 6)), 1),
                       (tab.value === 'pending')
-                        ? (_openBlock(), _createElementBlock("td", _hoisted_30, _toDisplayString(r.progress == null ? '待确认' : _unref(formatNumber)(r.progress * 100, 1) + '%'), 1))
+                        ? (_openBlock(), _createElementBlock("td", _hoisted_32, _toDisplayString(r.progress == null ? '待确认' : _unref(formatNumber)(r.progress * 100, 1) + '%'), 1))
                         : _createCommentVNode("", true),
                       (candidateTab.value)
-                        ? (_openBlock(), _createElementBlock("td", _hoisted_31, [
+                        ? (_openBlock(), _createElementBlock("td", _hoisted_33, [
                             _createVNode(_component_VBtn, {
                               size: "small",
                               variant: "text",
                               disabled: !ready.value || adding.value || syncing.value,
                               onClick: $event => (openAdd([r.id]))
                             }, {
-                              default: _withCtx(() => [...(_cache[27] || (_cache[27] = [
+                              default: _withCtx(() => [...(_cache[31] || (_cache[31] = [
                                 _createTextVNode("添加", -1)
                               ]))]),
                               _: 1
@@ -880,17 +1042,17 @@ return (_ctx, _cache) => {
                           ]))
                         : _createCommentVNode("", true),
                       (seedTab.value)
-                        ? (_openBlock(), _createElementBlock("td", _hoisted_32, [
+                        ? (_openBlock(), _createElementBlock("td", _hoisted_34, [
                             (r.qb?.deletable)
                               ? (_openBlock(), _createBlock(_component_VBtn, {
                                   key: 0,
                                   size: "small",
                                   color: "error",
                                   variant: "text",
-                                  disabled: Boolean(matching.value) || removing.value || view.value.busy || batchActive.value,
-                                  onClick: $event => (openRemoval(r))
+                                  disabled: !canRemoveSeeds.value,
+                                  onClick: $event => (openRemoval([r]))
                                 }, {
-                                  default: _withCtx(() => [...(_cache[28] || (_cache[28] = [
+                                  default: _withCtx(() => [...(_cache[32] || (_cache[32] = [
                                     _createTextVNode("移除", -1)
                                   ]))]),
                                   _: 1
@@ -901,10 +1063,10 @@ return (_ctx, _cache) => {
                                     size: "small",
                                     variant: "text",
                                     loading: matching.value === r.id,
-                                    disabled: Boolean(matching.value) || removing.value || view.value.busy || batchActive.value,
+                                    disabled: seedActionsBusy.value,
                                     onClick: $event => (match(r))
                                   }, {
-                                    default: _withCtx(() => [...(_cache[29] || (_cache[29] = [
+                                    default: _withCtx(() => [...(_cache[33] || (_cache[33] = [
                                       _createTextVNode("核验 qB", -1)
                                     ]))]),
                                     _: 1
@@ -920,34 +1082,36 @@ return (_ctx, _cache) => {
             _: 1
           }),
           (!rows.value.length)
-            ? (_openBlock(), _createElementBlock("p", _hoisted_33, "暂无" + _toDisplayString(tabs[tab.value]) + "记录", 1))
+            ? (_openBlock(), _createElementBlock("p", _hoisted_35, "暂无" + _toDisplayString(tabs[tab.value]) + "记录", 1))
             : _createCommentVNode("", true),
           (pages.value > 1)
             ? (_openBlock(), _createBlock(_component_VPagination, {
-                key: 9,
+                key: 10,
                 modelValue: page.value,
-                "onUpdate:modelValue": _cache[11] || (_cache[11] = $event => ((page).value = $event)),
+                "onUpdate:modelValue": _cache[14] || (_cache[14] = $event => ((page).value = $event)),
                 length: pages.value
               }, null, 8, ["modelValue", "length"]))
             : _createCommentVNode("", true),
           _createVNode(_sfc_main$1, {
-            target: removeTarget.value,
+            rows: removeTarget.value?.rows,
             busy: removing.value,
-            onClose: _cache[12] || (_cache[12] = $event => (removeTarget.value = null)),
+            disabled: !canRemoveSeeds.value,
+            progress: removalProgress.value,
+            onClose: _cache[15] || (_cache[15] = $event => (removeTarget.value = null)),
             onRemove: remove
-          }, null, 8, ["target", "busy"]),
+          }, null, 8, ["rows", "busy", "disabled", "progress"]),
           _createVNode(_component_VDialog, {
             "model-value": Boolean(addTarget.value),
             persistent: adding.value,
             "max-width": "520",
-            "onUpdate:modelValue": _cache[15] || (_cache[15] = value => { if (!value) addTarget.value = null; })
+            "onUpdate:modelValue": _cache[18] || (_cache[18] = value => { if (!value) addTarget.value = null; })
           }, {
             default: _withCtx(() => [
               _createVNode(_component_VCard, { title: "添加候选种子" }, {
                 default: _withCtx(() => [
                   _createVNode(_component_VCardText, null, {
                     default: _withCtx(() => [
-                      _createElementVNode("p", _hoisted_34, "将 " + _toDisplayString(addTarget.value?.ids.length ?? 0) + " 个种子提交到 " + _toDisplayString(view.value.downloader) + "。", 1),
+                      _createElementVNode("p", _hoisted_36, "将 " + _toDisplayString(addTarget.value?.ids.length ?? 0) + " 个种子提交到 " + _toDisplayString(view.value.downloader) + "。", 1),
                       (addTarget.value?.paid)
                         ? (_openBlock(), _createBlock(_component_VAlert, {
                             key: 0,
@@ -965,7 +1129,7 @@ return (_ctx, _cache) => {
                         ? (_openBlock(), _createBlock(_component_VTextField, {
                             key: 1,
                             modelValue: extraTags.value,
-                            "onUpdate:modelValue": _cache[13] || (_cache[13] = $event => ((extraTags).value = $event)),
+                            "onUpdate:modelValue": _cache[16] || (_cache[16] = $event => ((extraTags).value = $event)),
                             label: "qB 标签",
                             variant: "outlined",
                             hint: "用逗号分隔，可留空",
@@ -981,9 +1145,9 @@ return (_ctx, _cache) => {
                       _createVNode(_component_VSpacer),
                       _createVNode(_component_VBtn, {
                         disabled: adding.value,
-                        onClick: _cache[14] || (_cache[14] = $event => (addTarget.value = null))
+                        onClick: _cache[17] || (_cache[17] = $event => (addTarget.value = null))
                       }, {
-                        default: _withCtx(() => [...(_cache[30] || (_cache[30] = [
+                        default: _withCtx(() => [...(_cache[34] || (_cache[34] = [
                           _createTextVNode("取消", -1)
                         ]))]),
                         _: 1
@@ -993,7 +1157,7 @@ return (_ctx, _cache) => {
                         loading: adding.value,
                         onClick: add
                       }, {
-                        default: _withCtx(() => [...(_cache[31] || (_cache[31] = [
+                        default: _withCtx(() => [...(_cache[35] || (_cache[35] = [
                           _createTextVNode("确认添加", -1)
                         ]))]),
                         _: 1
