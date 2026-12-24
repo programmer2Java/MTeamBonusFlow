@@ -24,6 +24,8 @@ function message(err, fallback) {
   return typeof detail === 'string' ? detail : fallback
 }
 
+const nonNegative = value => value != null && value !== '' && Number.isFinite(Number(value)) && Number(value) >= 0
+
 watch(() => [options.value, props.initialConfig], () => {
   form.value = { ...options.value?.defaults, ...props.initialConfig }
   errors.value = {}
@@ -79,6 +81,13 @@ async function save() {
   if (!(Number(draft.budget) > 0)) invalid.budget = '请输入大于 0 的体积预算。'
   if (!Number.isInteger(+draft.slots) || draft.slots < 1 || draft.slots > 100) invalid.slots = '请输入 1–100 的整数。'
   if (draft.auto && !draft.downloader) invalid.downloader = '开启自动下载需要选择下载器。'
+  if (draft.auto_min_gain != null && draft.auto_min_gain !== '' && !nonNegative(draft.auto_min_gain)) {
+    invalid.auto_min_gain = '请输入非负数，或留空。'
+  }
+  if (draft.prune_preview_enabled) {
+    if (!nonNegative(draft.prune_min_gain)) invalid.prune_min_gain = '请输入非负数。'
+    if (!nonNegative(draft.prune_after_days)) invalid.prune_after_days = '请输入非负数。'
+  }
   if (draft.manual_l && !(Number(draft.manual_l) > 0)) invalid.manual_l = '请输入大于 0 的数值，或留空。'
   const { min_torrent_size: min, max_torrent_size: max, min_torrent_unit: minUnit, max_torrent_unit: maxUnit } = draft
   const lower = min == null || min === '' ? null : Number(min) * unitBytes[minUnit]
@@ -160,8 +169,21 @@ const nextTime = computed(() => schedule.value.next_run?.replace('T', ' ').slice
           <h3>自动化与调度</h3>
           <VSwitch v-model="form.auto" color="primary" label="自动下载"
             hint="关闭时，定时任务仍同步时魔和候选" persistent-hint />
+          <VTextField v-model.number="form.auto_min_gain" type="number" min="0" step="any"
+            label="自动入选最低新增时魔" variant="outlined" :error-messages="errors.auto_min_gain"
+            hint="单位为时魔/小时。留空或填 0 时不设门槛，手动添加不受影响。" persistent-hint />
           <VSwitch v-model="form.auto_verify" color="primary" label="自动核验 qB"
-            hint="同步后分批匹配当前做种的 qB 标签与哈希" persistent-hint />
+            hint="同步后分批匹配哈希，每个种子最多尝试 3 次" persistent-hint />
+          <VSwitch v-model="form.prune_preview_enabled" color="primary" label="淘汰预览"
+            hint="在当前做种标记符合条件的 qB 托管任务，仅预览并保留文件。默认关闭。" persistent-hint />
+          <div v-if="form.prune_preview_enabled" class="mtb-config__grid">
+            <VTextField v-model.number="form.prune_min_gain" type="number" min="0" step="any"
+              label="低收益阈值（时魔/小时）" variant="outlined" :error-messages="errors.prune_min_gain"
+              hint="低于此值才标记，默认 0.01" persistent-hint />
+            <VTextField v-model.number="form.prune_after_days" type="number" min="0" step="any"
+              label="最短托管天数" variant="outlined" :error-messages="errors.prune_after_days"
+              hint="超过此天数才标记，默认 3 天" persistent-hint />
+          </div>
           <div class="mtb-config__grid">
             <VSelect v-model="form.schedule_mode" :items="modes" label="运行方式" variant="outlined" hide-details />
             <VTextField v-if="scheduleField === 'cron'" v-model="form.cron" label="Cron 表达式"

@@ -22,6 +22,10 @@ class RateLimited(BonusError):
         super().__init__(f"M-Team 限流，{self.seconds:.0f} 秒后可重试")
 
 
+class TorrentUnavailable(BonusError):
+    """站点未提供可核验的种子，停止后台重试。"""
+
+
 def site_root(url):
     try:
         host = urlsplit(url if "://" in url else f"//{url}").hostname or ""
@@ -111,12 +115,13 @@ def torrent(row, now, site_hr=False):
         or (single.get("status") == "ONGOING" and active(single.get("startDate"), single.get("endDate")))
     )
     seeders = number(status.get("seeders"))
+    hr_flags = (row.get("hitAndRun"), row.get("hr"), status.get("hr"), status.get("hitAndRun"), row.get("hit_and_run"))
     return {"id": ident, "title": str(row.get("name") or ident), "size": int(row.get("size") or 0),
             "info_hash": normalized_hash(row.get("infoHash")) or normalized_hash(row.get("hash")),
             "seeders": int(seeders) if seeders is not None and seeders >= 0 else None,
             "created": timestamp(row.get("createdDate")), "free": free,
-            "hr": any(str(flag).lower() not in ("", "0", "false", "none", "no") for flag in
-                      (site_hr, row.get("hitAndRun"), row.get("hr"), status.get("hr"), status.get("hitAndRun"), row.get("hit_and_run")))}
+            "hr": any(str(flag).lower() not in ("", "0", "false", "none", "no") for flag in (site_hr, *hr_flags)),
+            "hr_known": any(str(flag).lower() in ("0", "false", "no") for flag in hr_flags)}
 
 
 class MTeam:
@@ -143,6 +148,8 @@ class MTeam:
                                allow_redirects=False, **kwargs) as res:
             if res.status_code == 429:
                 raise RateLimited(res.headers.get("Retry-After"))
+            if res.status_code == 404 and path == "torrent/genDlToken":
+                raise TorrentUnavailable(f"M-Team {path} 返回 HTTP 404")
             if res.status_code != 200:
                 raise BonusError(f"M-Team {path} 返回 HTTP {res.status_code}")
             data = res.json()
@@ -150,7 +157,7 @@ class MTeam:
                 if str(data.get("code")) == "4" and any(word in str(data.get("message")) for word in ("頻繁", "频繁")):
                     raise RateLimited(300)
                 raise BonusError(f"M-Team {path} 请求失败（代码 {str(data.get('code'))[:12]}）")
-            return data["data"]
+            return data.get("data") if path == "torrent/genDlToken" else data["data"]
 
     def seeding(self, uid, now):
         rows = {}
@@ -165,7 +172,7 @@ class MTeam:
             if expected != total or (not batch and len(rows) < total):
                 raise BonusError("做种分页在同步时发生变化，等待下次同步")
             for item in batch:
-                row = torrent(item["torrent"], now)
+                row = torrent(item["torrent"], now, self.hr)
                 if row["id"] in rows:
                     raise BonusError("做种分页出现重复，等待下次同步")
                 rows[row["id"]] = row
@@ -197,6 +204,8 @@ class MTeam:
 
     def content(self, ident, *, for_verification=False):
         link = self.post("torrent/genDlToken", data={"id": ident})
+        if for_verification and (not link or isinstance(link, str) and not link.strip()):
+            raise TorrentUnavailable("站点返回的下载地址为空")
         previous = self.api
         for _ in range(5):
             if self.stop.is_set():
@@ -217,6 +226,8 @@ class MTeam:
                 if res.is_redirect:
                     previous, link = url, res.headers.get("Location")
                     continue
+                if for_verification and (res.status_code == 404 or res.status_code == 200 and not res.content):
+                    raise TorrentUnavailable("站点未提供可核验的种子文件")
                 if res.status_code != 200:
                     raise BonusError(f"下载种子文件失败（HTTP {res.status_code}）")
                 if not res.content.startswith(b"d"):

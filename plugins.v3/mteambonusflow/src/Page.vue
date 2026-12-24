@@ -27,7 +27,8 @@ const batch = ref({})
 const batchLoading = ref(false)
 const batchStarting = ref(false)
 const batchActive = computed(() => ['queued', 'running'].includes(batch.value.state))
-const pendingQB = computed(() => Object.values(qb.value.rows).filter(row => row.can_match).length)
+const pendingQB = computed(() => Object.values(qb.value.rows)
+  .filter(row => row.can_match && row.verify_state !== 'verify_abandoned').length)
 const matching = ref('')
 const removing = ref(false)
 const removeTarget = ref(null)
@@ -41,6 +42,7 @@ const promotions = [{ title: '全部促销状态', value: 'all' }, { title: '仅
   { title: '仅非免费', value: 'paid' }]
 const tagFilter = ref(null)
 const groupTags = ref(false)
+const onlyPrune = ref(false)
 const tagOptions = computed(() => [...new Set(Object.values(qb.value.rows).flatMap(row => row.tags))].sort())
 const sorting = [{ title: '每 GiB 时魔', value: 'density' }, { title: '时魔 / 小时', value: 'gain' },
   { title: '名称', value: 'title' }, { title: '体积', value: 'size' },
@@ -62,6 +64,7 @@ const canSelectSeeds = computed(() => Boolean(view.value.enabled && qb.value.rev
   qb.value.downloader === view.value.downloader && !removing.value))
 const canRemoveSeeds = computed(() => canSelectSeeds.value && qbAvailable.value && !seedActionsBusy.value && !syncingQB.value)
 const ranked = computed(() => new Set((view.value.ranked || []).map(r => r.id)))
+const pruneIds = computed(() => new Set(view.value.prune_preview?.ids || []))
 const rows = computed(() => {
   const text = (search.value || '').trim().toLocaleLowerCase()
   const at = new Date(view.value.synced || 0).getTime() / 1000
@@ -69,6 +72,7 @@ const rows = computed(() => {
     .filter(r => r.title.toLocaleLowerCase().includes(text))
     .filter(r => !candidateTab.value || promo.value === 'all' || r.free === (promo.value === 'free'))
     .map(r => ({ ...r, qb: qb.value.rows[r.id], age: r.created == null ? null : Math.max(0, at - r.created) / 604800 }))
+    .filter(r => !seedTab.value || !onlyPrune.value || !pruneIds.value.size || pruneIds.value.has(r.id))
     .filter(r => !seedTab.value || !tagFilter.value || r.qb?.tags.includes(tagFilter.value))
   const sorted = sortedRows(data, sort.value, descending.value)
   if (candidateTab.value && group.value) {
@@ -90,7 +94,7 @@ const checkedOnPage = computed(() => visibleSeedIds.value.filter(id => seedCheck
 const columns = computed(() => candidateTab.value || (seedTab.value && qb.value.qb) ? 9 : seedTab.value ? 8 : 7)
 const diagnostics = computed(() => Object.entries(view.value.rejected || {}).map(([reason, n]) => `${reason} ${n}`).join(' · '))
 const timeText = timestamp => timestamp ? new Date(timestamp).toLocaleString() : '尚未同步'
-watch([tab, search, sort, descending, group, promo, tagFilter, groupTags], () => { page.value = 1 })
+watch([tab, search, sort, descending, group, promo, tagFilter, groupTags, onlyPrune], () => { page.value = 1 })
 watch(tab, () => {
   sort.value = seedTab.value ? 'gain' : 'density'
   descending.value = !seedTab.value
@@ -99,7 +103,8 @@ watch(tab, () => {
 watch(promo, () => { checked.value = [] })
 watch(pages, count => { page.value = Math.min(page.value, count) })
 watch(() => view.value.revision, () => { checked.value = [] })
-watch([search, tagFilter, tab, () => qb.value.revision], () => { checkedSeeds.value.clear() })
+watch([search, tagFilter, tab, onlyPrune, () => qb.value.revision], () => { checkedSeeds.value.clear() })
+watch(() => pruneIds.value.size, count => { if (!count) onlyPrune.value = false })
 watch(() => view.value.downloader, () => {
   qb.value = { rows: {} }
   qbAvailable.value = false
@@ -314,11 +319,15 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
         <VBtn variant="text" @click="descending = !descending">{{ descending ? '降序' : '升序' }}</VBtn>
         <VSelect v-if="candidateTab" v-model="promo" :items="promotions" label="促销状态" density="comfortable" hide-details />
         <VCheckbox v-if="candidateTab" v-model="group" label="按新种与老种分组" hide-details />
+        <VCheckbox v-if="seedTab && pruneIds.size" v-model="onlyPrune" label="仅看拟淘汰" hide-details />
         <template v-if="seedTab && qb.qb">
           <VSelect v-model="tagFilter" :items="tagOptions" label="筛选 qB 标签" clearable density="comfortable" hide-details />
           <VCheckbox v-model="groupTags" label="按 qB 标签分组" hide-details />
         </template>
       </div>
+      <VAlert v-if="seedTab && view.prune_preview" type="info" variant="tonal" class="mb-3">
+        {{ view.prune_preview.message || `最近同步拟淘汰 ${pruneIds.size} 项，仅作预览。` }}
+      </VAlert>
       <VAlert v-if="seedTab && qbError" type="warning" class="mb-3">{{ qbError }}</VAlert>
       <VAlert v-if="seedTab && qbNotice" type="info" class="mb-3">{{ qbNotice }}</VAlert>
       <VAlert v-if="seedTab && removalIssues.length" type="warning" class="mb-3">
@@ -398,13 +407,17 @@ onUnmounted(() => { clearInterval(timer); clearInterval(batchTimer) })
               <td>{{ r.title }}
                 <VChip v-if="candidateTab && ranked.has(r.id)" class="ma-1" size="small" color="primary">自动入选</VChip>
                 <VChip v-if="candidateTab && r.manually_removed" class="ma-1" size="small">曾手动移除</VChip>
+                <VChip v-if="seedTab && pruneIds.has(r.id)" class="ma-1" size="small">拟淘汰</VChip>
               </td>
               <td class="text-no-wrap" :title="`${fmt(r.size, 0)} B`">{{ formatBytes(r.size) }}</td><td>{{ fmt(r.age, 1) }}</td>
               <td>{{ r.seeders ?? '—' }}</td>
               <td v-if="candidateTab"><VChip size="small" :color="r.free ? 'success' : undefined">{{ r.free ? '免费' : '非免费' }}</VChip></td>
               <td v-if="seedTab">
                 <VChip v-for="tag in r.qb?.tags ?? []" :key="tag" class="ma-1" size="small" :variant="r.qb?.matched ? 'tonal' : 'outlined'">{{ tag }}</VChip>
-                <span v-if="r.qb?.can_match" class="text-caption" title="可通过站点哈希核验 qB 任务">
+                <span v-if="r.qb?.verify_state === 'verify_abandoned'" class="text-caption" :title="r.qb.verify_reason">
+                  已放弃核验，请检查下载器
+                </span>
+                <span v-else-if="r.qb?.can_match" class="text-caption" title="可通过站点哈希核验 qB 任务">
                   {{ r.qb.hint && !r.qb.tags.length ? '无标签 · 待核验' : '待核验' }}
                 </span>
                 <span v-else-if="!r.qb?.tags?.length">{{ r.qb?.matched ? '无标签' : '—' }}</span>

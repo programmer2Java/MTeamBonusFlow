@@ -3,16 +3,18 @@
 import copy
 import threading
 from math import atan, pi
+from types import SimpleNamespace
 from unittest.mock import Mock
 from datetime import datetime
 
 from fastapi import HTTPException
 
 import pytest
+from requests import Timeout
 
 from app.plugins import mteambonusflow as plugin
 from app.plugins.mteambonusflow.bonus import BonusError, Formula, GIB, WEEK, rank
-from app.plugins.mteambonusflow.mteam import MTeam, torrent
+from app.plugins.mteambonusflow.mteam import MTeam, TorrentUnavailable, torrent
 
 PARAMS = {"tzeroBonus": "4", "nzeroBonus": "7", "bzeroBonus": "50", "lbonus": "250",
           "perseedingBonus": 0.1, "maxseedingBonus": 50, "finalBs": "19.999", "a": 90}
@@ -55,6 +57,19 @@ def test_rerank_after_last_count_reward():
     result = rank(rows, f, total, 49, 2*GIB, 2)
     assert [r["id"] for r in result] == ["1", "3"]
     assert rank(rows, f, total, 49, 1, 2) == []
+
+
+def test_rank_applies_min_gain_before_selecting_by_density():
+    formula = Formula.read(PARAMS)
+    total = formula.resolve(PARAMS, None, [])
+    low = dict(row(1, GIB // 1000), weight=0.05)
+    pool = [low, dict(row(2), weight=0)] + [dict(row(i), weight=1.5) for i in range(3, 10)]
+    assert rank(pool, formula, total, 51, 200 * GIB, 5)[0]["id"] == "1"
+    picks = rank(pool, formula, total, 51, 200 * GIB, 5, min_gain=0.1)
+    assert len(picks) == 5
+    assert all(pick["gain"] >= 0.1 for pick in picks)
+    assert sum(pick["size"] for pick in picks) <= 200 * GIB
+    assert [pick["density"] for pick in picks] == sorted((pick["density"] for pick in picks), reverse=True)
 
 
 def test_account_pagination_and_old_cursor():
@@ -125,6 +140,51 @@ def test_refresh_schedule_and_restart(runtime):
     api.seeding.return_value = {ident: row(ident)}
     restarted.refresh()
     assert not restarted.status()["pending"]
+
+
+def test_automatic_min_gain_rechecks_detail_but_allows_manual_add(runtime):
+    make, api, client, _ = runtime
+    p = make(auto_min_gain=0.2)
+    api.candidates.return_value = ({"1": row(1), "2": row(2, GIB // 1000)}, 0)
+    api.detail.side_effect = lambda ident: dict(row(ident), created=plugin.time.time() - 1)
+
+    p.scheduled()
+    preview = p.status()
+    assert {item["id"] for item in preview["candidates"]} == {"1", "2"}
+    assert [item["reason"] for item in preview["last_results"]] == ["预计新增时魔低于自动入选门槛"]
+    api.content.assert_not_called()
+    client.add.assert_not_called()
+    selection = plugin.CandidateSelection(revision=preview["revision"], ids=["1"])
+    assert p.add_candidates(selection)["results"][0]["state"] == "added"
+
+
+def test_prune_preview_uses_current_seeds_and_verified_managed_tasks(runtime):
+    make, api, client, inventory = runtime
+    p = make(auto=False, allow_hr=True, prune_preview_enabled=True, prune_min_gain=0.5)
+    hashes = {str(i): f"{i:040x}" for i in range(10, 19)}
+    seeds = {ident: dict(row(ident), hr_known=True) for ident in hashes if ident != "17"}
+    seeds["11"]["hr_known"] = False
+    seeds["12"]["hr"] = True
+    seeds["13"]["info_hash"] = "f" * 40
+    seeds["15"]["size"] = 10 * GIB
+    api.seeding.return_value = seeds
+    orders = {ident: dict(row(ident), hash=digest, time=plugin.time.time() - 4 * 86400, weight=1)
+              for ident, digest in hashes.items()}
+    orders["14"]["time"] = plugin.time.time() - 86400
+    ledger = p._ledger("7")
+    p.save_data(ledger, orders)
+    for ident, digest in hashes.items():
+        inventory[digest] = seeds.get(ident, row(ident))["size"], 1.0, {"MTeamBonusFlow-7"}
+    inventory[hashes["16"]] = GIB, 1.0, {"魔力种"}
+    inventory[hashes["18"]] = GIB, 0.5, {"MTeamBonusFlow-7"}
+
+    assert p.refresh()["prune_preview"]["ids"] == ["10"]
+    p.scheduled()
+    assert p.status()["prune_preview"]["ids"] == ["10"]
+    assert "10" in p.get_data(ledger)
+    client.remove.assert_not_called()
+    client.add.assert_not_called()
+    assert "prune_preview" not in make(auto=False).status()
 
 
 def test_qb_cached_labels_require_resync_after_restart(runtime):
@@ -467,6 +527,32 @@ def test_mteam_magnet_only_establishes_verification_identity():
     assert api.session.get.call_count == 2
 
 
+@pytest.mark.parametrize("status", [200, 404])
+def test_empty_and_missing_verification_downloads_are_terminal(status):
+    api = mt_download_api("https://api.m-team.cc/api/rss/dlv2?sign=fixture")
+    api.session.get = Mock(return_value=mt_response(status))
+    with pytest.raises(TorrentUnavailable):
+        api.content("42", for_verification=True)
+
+
+def test_missing_verification_token_is_terminal():
+    api = MTeam({"domain": "https://kp.m-team.cc", "apikey": "example"}, {}, threading.Event())
+    api.session.post = Mock(return_value=mt_response(404))
+    with pytest.raises(TorrentUnavailable, match="404"):
+        api.content("42", for_verification=True)
+    with pytest.raises(TorrentUnavailable, match="为空"):
+        mt_download_api(None).content("42", for_verification=True)
+
+
+def test_hr_requires_an_explicit_negative_site_flag_for_prune_preview():
+    missing = torrent({"id": 1}, 0)
+    safe = torrent({"id": 1, "status": {"hitAndRun": False}}, 0)
+    restricted = torrent({"id": 1, "hr": True, "status": {"hitAndRun": False}}, 0)
+    assert not missing["hr_known"]
+    assert safe["hr_known"] and not safe["hr"]
+    assert restricted["hr"]
+
+
 def test_ambiguous_qb_label_hints_are_suppressed(runtime):
     make, api, client, _ = runtime
     p = make(auto=False)
@@ -539,6 +625,7 @@ def test_batch_rate_limit_keeps_verified_items_and_recovers(runtime, queue_jobs,
     assert p.qb_batch_status()["state"] == "paused"
     assert p.qb_batch_status()["matched"] == 1
     assert set(p.get_data(p._link_key("7"))) == {"8"}
+    assert not p.get_data(p._verify_retry_key("7"))
     with pytest.raises(HTTPException, match="仍在限流"):
         p.start_qb_verification(batch)
     snap = p.get_data(p._key())
@@ -568,3 +655,51 @@ def test_auto_verification_skips_nonlocal_sizes_and_cools_down_failed_rows(runti
         fn, kwargs = queue_jobs.pop(0)
         fn(**kwargs)
     assert api.content.call_count == 1
+
+
+def test_legacy_verify_retry_is_cleaned_during_sync(runtime):
+    make, _, _, _ = runtime
+    p = make(auto=False)
+    key = p._ledger("7") + "_verify_retry"
+    now = plugin.time.time()
+    p.save_data(key, {"9": now - 3 * 86400, "404": now + 3600})
+    p.refresh()
+    assert p.get_data(key) == {}
+    p.save_data(key, {"9": now + 3600})
+    p.refresh()
+    assert p.get_data(key) == {}
+    assert p.get_data(p._verify_retry_key("7")) == {
+        "9": {"attempts": 0, "retry_after": now + 3600, "state": "retry"}
+    }
+
+
+@pytest.mark.parametrize("failure,attempt_limit", [(Timeout("network"), 3), (TorrentUnavailable("HTTP 404"), 1)])
+def test_qb_verification_abandons_then_allows_explicit_retry(runtime, queue_jobs, monkeypatch, failure, attempt_limit):
+    make, api, client, _ = runtime
+    p = make(auto=False, auto_verify=True)
+    clock = SimpleNamespace(now=plugin.time.time())
+    monkeypatch.setattr(plugin, "time", SimpleNamespace(time=lambda: clock.now))
+    digest = "c" * 40
+    client.qb_tasks.return_value = {digest: {"size": GIB}}
+    api.content.side_effect = failure
+
+    for attempts in range(1, attempt_limit + 1):
+        p.scheduled()
+        job, kwargs = queue_jobs.pop(0)
+        job(**kwargs)
+        saved = p.get_data(p._verify_retry_key("7"))["9"]
+        assert saved["attempts"] == attempts
+        assert saved["state"] == ("retry" if attempts < attempt_limit else "verify_abandoned")
+        clock.now += plugin.VERIFY_RETRY_DELAY + 1
+        p = make(auto=False, auto_verify=True)
+
+    p.refresh()
+    assert not queue_jobs
+    assert p.seed_qb_tasks()["rows"]["9"]["verify_state"] == "verify_abandoned"
+    assert p.start_qb_verification(plugin.SeedBatch(revision=p._revision))["state"] == "done"
+    assert api.content.call_count == attempt_limit
+
+    api.content.side_effect = lambda *args, **kwargs: {digest}
+    assert p.match_qb_seed(plugin.SeedSelection(revision=p._revision, id="9"))["matched"]
+    assert p.get_data(p._verify_retry_key("7")) == {}
+    assert p.seed_qb_tasks()["rows"]["9"]["matched"]

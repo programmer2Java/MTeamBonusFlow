@@ -25,17 +25,19 @@ from app.sdk.services import DownloaderHelper
 from .bonus import BonusError, Formula, GIB, number, rank
 from .downloader import Downloader, identify
 from .filters import qb_tags, size_limits
-from .mteam import MTeam, RateLimited, normalized_hash, site_root
+from .mteam import MTeam, RateLimited, TorrentUnavailable, normalized_hash, site_root
 from .schedule import next_run, schedule_trigger
 
 DEFAULTS = dict(enabled=False, auto=False, free_only=True, allow_hr=False,
                 site="", downloader="", budget=100, slots=2, manual_l=None,
                 schedule_mode="interval", interval_minutes=5, cron="", qb_tags="", auto_verify=True,
-                min_torrent_size=None, min_torrent_unit="MiB", max_torrent_size=None, max_torrent_unit="GiB")
+                min_torrent_size=None, min_torrent_unit="MiB", max_torrent_size=None, max_torrent_unit="GiB",
+                auto_min_gain=None, prune_preview_enabled=False, prune_min_gain=0.01, prune_after_days=3)
 
 
 AUTO_VERIFY_LIMIT = 15
 VERIFY_RETRY_DELAY = 3600
+VERIFY_MAX_ATTEMPTS = 3
 
 TorrentID = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,30}$")]
 
@@ -80,7 +82,7 @@ class MTeamBonusFlow(_PluginBase):
     plugin_name = "M-Team 刷魔"
     plugin_desc = "查看 M-Team 账号时魔与做种贡献，按每 GB 新增时魔选种。"
     plugin_icon = "gold.png"
-    plugin_version = "1.2.5"
+    plugin_version = "1.2.6"
     plugin_author = "MTeamBonusFlow contributors"
     author_url = "https://github.com/programmer2Java"
     plugin_config_prefix = "mteambonusflow_"
@@ -176,6 +178,8 @@ class MTeamBonusFlow(_PluginBase):
         """读取缓存，前端轮询不产生站点请求。"""
         snapshot = self.get_data(self._key()) or {}
         revision = snapshot.get("revision") if snapshot.pop("config_revision", None) == self._revision else None
+        if not self.get_state() or not self._cfg["prune_preview_enabled"] or not self._seed_snapshot_current(snapshot):
+            snapshot.pop("prune_preview", None)
         return {**snapshot, "revision": revision, "enabled": self.get_state(),
                 "auto": self._cfg["auto"], "busy": self._lock.locked(), "downloader": self._cfg["downloader"],
                 "schedule_error": self._schedule_error, "timezone": settings.TZ, "default_qb_tags": self._cfg["qb_tags"],
@@ -273,6 +277,44 @@ class MTeamBonusFlow(_PluginBase):
     def _link_key(self, uid):
         return f"seed_hashes_{self._cfg['site']}_{uid}"
 
+    def _verify_retry_key(self, uid):
+        return self._ledger(uid) + "_verify_retry_v2"
+
+    def _clean_verify_retries(self, uid, seeds, orders, links):
+        """兼容旧版的退避时间戳，并移除离开做种列表或已核验的条目。"""
+        key = self._verify_retry_key(uid)
+        saved = self.get_data(key) or {}
+        legacy_key = self._ledger(uid) + "_verify_retry"
+        legacy = self.get_data(legacy_key) or {}
+        entries = {**legacy, **saved}
+        now = time.time()
+        retries = {}
+        for seed in seeds:
+            ident = seed["id"]
+            entry = entries.get(ident)
+            if entry is None or self._seed_hash(seed, orders, links):
+                continue
+            if isinstance(entry, dict):
+                retries[ident] = entry
+            elif (until := number(entry)) is not None and until > now:
+                retries[ident] = {"attempts": 0, "retry_after": until, "state": "retry"}
+        if retries != saved:
+            self.save_data(key, retries)
+        if legacy:
+            self.save_data(legacy_key, {})
+        return retries
+
+    @staticmethod
+    def _can_verify(retry, automatic, now):
+        return retry.get("state") != "verify_abandoned" and (not automatic or retry.get("retry_after", 0) <= now)
+
+    def _clear_verify_retry(self, uid, ident):
+        key = self._verify_retry_key(uid)
+        retries = self.get_data(key) or {}
+        if ident in retries:
+            del retries[ident]
+            self.save_data(key, retries)
+
     @staticmethod
     def _seed_hash(seed, orders, verified):
         ident = seed["id"]
@@ -330,6 +372,7 @@ class MTeamBonusFlow(_PluginBase):
             tasks = client.qb_tasks()
             orders = self.get_data(self._ledger(uid)) or {}
             verified = self.get_data(self._link_key(uid)) or {}
+            retries = self.get_data(self._verify_retry_key(uid)) or {}
             seeds = snap.get("seeds", [])
             hints = self._label_hints(tasks)
             source_counts = Counter(self._label_key(seed["title"], seed["size"]) for seed in seeds)
@@ -348,6 +391,9 @@ class MTeamBonusFlow(_PluginBase):
                     tags = sorted(self._qb_tags(hint)) if hint else []
                     rows[seed["id"]] = {"tags": tags, "matched": False, "can_match": valid,
                                          "hint": hint is not None}
+                    entry = retries.get(seed["id"])
+                    if isinstance(entry, dict) and entry.get("state") == "verify_abandoned":
+                        rows[seed["id"]].update(verify_state="verify_abandoned", verify_reason=entry["reason"])
             return listing
         except BonusError as exc:
             return {"error": str(exc), "rows": {}}
@@ -404,11 +450,10 @@ class MTeamBonusFlow(_PluginBase):
             uid = snap["uid"]
             orders = self.get_data(self._ledger(uid)) or {}
             verified = self.get_data(self._link_key(uid)) or {}
-            waiting = [row for row in snap["seeds"] if not self._seed_hash(row, orders, verified)]
-            if automatic:
-                retry = self.get_data(self._ledger(uid) + "_verify_retry") or {}
-                now = time.time()
-                waiting = [row for row in waiting if retry.get(row["id"], 0) <= now]
+            retries = self._clean_verify_retries(uid, snap["seeds"], orders, verified)
+            now = time.time()
+            waiting = [row for row in snap["seeds"] if not self._seed_hash(row, orders, verified)
+                       and self._can_verify(retries.get(row["id"], {}), automatic, now)]
             if not waiting:
                 if not automatic:
                     self._qb_batch = {"state": "done", "message": "没有待核验的种子"}
@@ -449,25 +494,23 @@ class MTeamBonusFlow(_PluginBase):
             self._qb_batch = progress.copy()
             try:
                 snap = self._verification_snapshot(revision)
-                if time.time() < snap.get("retry_after", 0):
-                    raise RateLimited(snap["retry_after"] - time.time())
                 uid = snap["uid"]
+                orders = self.get_data(self._ledger(uid)) or {}
+                links = self.get_data(self._link_key(uid)) or {}
+                retries = self._clean_verify_retries(uid, snap["seeds"], orders, links)
+                now = time.time()
+                if now < snap.get("retry_after", 0):
+                    raise RateLimited(snap["retry_after"] - now)
                 client = Downloader(self._cfg["downloader"])
                 if automatic and not client.qb:
                     progress["state"] = "done"
                     return
                 tasks = client.qb_tasks()
-                orders = self.get_data(self._ledger(uid)) or {}
-                links = self.get_data(self._link_key(uid)) or {}
-                retry_key = self._ledger(uid) + "_verify_retry"
-                site_ids = {row["id"] for row in snap["seeds"]}
-                now = time.time()
-                retry = {ident: until for ident, until in (self.get_data(retry_key) or {}).items()
-                         if ident in site_ids and until > now}
+                retry_key = self._verify_retry_key(uid)
                 sizes = {task.get("total_size") or task.get("size") for task in tasks.values()}
                 unknown = [row for row in snap["seeds"] if not self._seed_hash(row, orders, links)]
                 waiting = [row for row in unknown if row["size"] in sizes
-                           and (not automatic or row["id"] not in retry)]
+                           and self._can_verify(retries.get(row["id"], {}), automatic, now)]
                 waiting.sort(key=lambda row: (row.get("gain") is None, row.get("gain") or 0, row["id"]))
                 if automatic:
                     waiting = waiting[:AUTO_VERIFY_LIMIT]
@@ -482,19 +525,29 @@ class MTeamBonusFlow(_PluginBase):
                 for seed in waiting:
                     if self._stop.is_set():
                         break
+                    ident = seed["id"]
                     try:
                         self._verify_seed(api, uid, seed, tasks, links)
-                        progress["matched"] += 1
-                        progress["remaining"] -= 1
                     except RateLimited:
                         raise
                     except Exception as exc:
                         if self._stop.is_set():
                             break
-                        errors[str(exc) if isinstance(exc, BonusError) else f"核验失败（{type(exc).__name__}）"] += 1
+                        reason = str(exc) if isinstance(exc, BonusError) else f"核验失败（{type(exc).__name__}）"
+                        errors[reason] += 1
                         progress["failed"] += 1
-                        retry[seed["id"]] = time.time() + VERIFY_RETRY_DELAY
-                        self.save_data(retry_key, retry)
+                        attempts = retries.get(ident, {}).get("attempts", 0) + 1
+                        abandoned = isinstance(exc, TorrentUnavailable) or attempts >= VERIFY_MAX_ATTEMPTS
+                        retries[ident] = {"attempts": attempts, "reason": reason,
+                                          "state": "verify_abandoned" if abandoned else "retry",
+                                          "retry_after": 0 if abandoned else time.time() + VERIFY_RETRY_DELAY}
+                        self.save_data(retry_key, retries)
+                    else:
+                        progress["matched"] += 1
+                        progress["remaining"] -= 1
+                        if ident in retries:
+                            del retries[ident]
+                            self.save_data(retry_key, retries)
                     self._qb_batch = {**progress, "errors": dict(errors)}
                 progress["state"] = "done"
             except RateLimited as exc:
@@ -531,6 +584,7 @@ class MTeamBonusFlow(_PluginBase):
             if uid != snap["uid"]:
                 raise HTTPException(409, "M-Team 账号已变化，请重新同步")
             self._verify_seed(api, uid, seed, tasks, self.get_data(self._link_key(uid)) or {})
+            self._clear_verify_retry(uid, seed["id"])
             return {"matched": True}
         except RateLimited as exc:
             snap["retry_after"] = time.time() + exc.seconds
@@ -606,6 +660,10 @@ class MTeamBonusFlow(_PluginBase):
 
     def _evaluate(self, api, uid, params, seeds, snapshot, now, submit, selection, cached, results):
         cfg = self._cfg
+        ledger = self._ledger(uid)
+        orders = self.get_data(ledger) or {}
+        links = self.get_data(self._link_key(uid)) or {}
+        self._clean_verify_retries(uid, seeds.values(), orders, links)
         formula = Formula.read(params)
         weights = {i: formula.weight(row, now) for i, row in seeds.items()}
         total = formula.resolve(params, cfg["manual_l"], list(weights.values()))
@@ -631,8 +689,9 @@ class MTeamBonusFlow(_PluginBase):
         budget_bytes = int(budget * GIB)
         limit = int(slots)
         tag = f"MTeamBonusFlow-{uid}"
-        ledger = self._ledger(uid)
-        orders = self.get_data(ledger) or {}
+        min_gain = 0 if cfg["auto_min_gain"] in (None, "") else number(cfg["auto_min_gain"])
+        if min_gain is None or min_gain < 0:
+            raise BonusError("自动入选最低新增时魔须为非负数，或留空")
         duplicates = ledger + "_duplicates"
         known = self.get_data(duplicates) or {}
         removed = self.get_data(self._removed_key(uid)) or {}
@@ -659,6 +718,8 @@ class MTeamBonusFlow(_PluginBase):
                     n += 1
             self.save_data(ledger, orders)
             self.save_data(duplicates, known)
+        if cfg["prune_preview_enabled"]:
+            snapshot["prune_preview"] = self._prune_preview(seeds, orders, links, inventory, tag, now, is_qb)
         available, slots = self._capacity(client, inventory, orders, tag, budget_bytes, limit)
         if selection:
             candidates = cached
@@ -682,7 +743,7 @@ class MTeamBonusFlow(_PluginBase):
 
         auto_pool = [row for ident, row in eligible.items() if ident not in removed
                      and (row["free"] or not cfg["free_only"])]
-        picks = rank(auto_pool, formula, total, n, available, slots)
+        picks = rank(auto_pool, formula, total, n, available, slots, min_gain=min_gain)
         snapshot.update(candidates=list(eligible.values()), ranked=picks, revision=uuid4().hex,
                         config_revision=self._revision, scanned=len(candidates), eligible=len(eligible),
                         rejected=dict(rejected), available_bytes=max(0, available), available_slots=slots)
@@ -716,6 +777,9 @@ class MTeamBonusFlow(_PluginBase):
                 weight = formula.weight(detail, time.time(), joining=True)
                 if reason or detail["id"] != ident or detail["size"] != row["size"] or weight is None:
                     raise BonusError(reason or "站点种子信息已变化")
+                gain = formula.marginal(total, n, weight)
+                if not selection and (gain <= 0 or gain < min_gain):
+                    raise BonusError("预计新增时魔低于自动入选门槛")
                 content = api.content(ident)
                 torrent_hash = identify(content, detail["size"])
                 live = client.inventory()
@@ -728,7 +792,6 @@ class MTeamBonusFlow(_PluginBase):
                     raise BonusError("下载并发或空间已变化")
                 if self._stop.is_set():
                     raise BonusError("插件配置已变化")
-                gain = formula.marginal(total, n, weight)
                 order = dict(row, hash=torrent_hash, time=time.time(), weight=weight,
                              gain=gain, density=gain / (detail["size"] / GIB), hr=detail["hr"])
                 orders[ident] = order
@@ -756,7 +819,7 @@ class MTeamBonusFlow(_PluginBase):
                 state, reason = "failed", f"操作失败（{type(exc).__name__}）"
             results[ident] = self._result(ident, row, state, reason)
             auto_pool = [row for row in auto_pool if row["id"] != ident]
-            picks = rank(auto_pool, formula, total, n, available, slots)
+            picks = rank(auto_pool, formula, total, n, available, slots, min_gain=min_gain)
         # 保留校验前仍可添加的候选及逐条结果；已提交的任务出现在等待确认中。
         snapshot["candidates"] = [row for row in snapshot["candidates"]
                                   if row["id"] not in orders and row["id"] not in known]
@@ -764,6 +827,30 @@ class MTeamBonusFlow(_PluginBase):
         snapshot["available_bytes"] = max(0, available)
         snapshot["available_slots"] = slots
         snapshot["last_results"] = list(results.values())
+
+    def _prune_preview(self, seeds, orders, links, inventory, tag, now, is_qb):
+        """从当轮做种数据标记拟淘汰种子。"""
+        if not is_qb:
+            return {"ids": [], "message": "请选择 qBittorrent 下载器后同步"}
+        threshold, days = (number(self._cfg[key]) for key in ("prune_min_gain", "prune_after_days"))
+        if threshold is None or threshold < 0 or days is None or days < 0:
+            return {"ids": [], "message": "淘汰预览的最低贡献和托管天数须为非负数"}
+        ids = []
+        for ident, order in orders.items():
+            seed = seeds.get(ident)
+            if not seed or not seed.get("hr_known") or seed.get("hr") or order.get("hr") is not False:
+                continue
+            gain, added = number(seed.get("gain")), number(order.get("time"))
+            if gain is None or not 0 <= gain < threshold or not added or (now - added) / 86400 <= days:
+                continue
+            digest = normalized_hash(order.get("hash"))
+            if not digest or self._seed_hash(seed, {}, links) not in (None, digest):
+                continue
+            # 托管账本的哈希已在加种时从站点种子文件校验。
+            task = inventory.get(digest)
+            if task and task[0] == seed["size"] and task[1] >= 1 and tag in task[2]:
+                ids.append(ident)
+        return {"ids": ids}
 
     def _filter_reason(self, row, limits):
         minimum, maximum = limits

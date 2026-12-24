@@ -83,7 +83,7 @@ class Formula:
         return self.factor * (self.b0 * 2 / pi * delta + self.count_bonus(n + 1) - self.count_bonus(n))
 
 
-def rank(rows, formula, total, n, available, slots):
+def rank(rows, formula, total, n, available, slots, min_gain=0):
     """逐个占用预算并重算后续增益；只返回本轮能容纳的候选。"""
     pool = list(rows)
     selected = []
@@ -94,13 +94,15 @@ def rank(rows, formula, total, n, available, slots):
         def score(row):
             gain = formula.marginal(total, n, row["weight"])
             return gain / (row["size"] / GIB), gain, row["id"]
-        best = max(affordable, key=score)
-        density, gain, _ = score(best)
-        if gain <= 0:
+        scores = [(*score(row), row) for row in affordable]
+        best = max((entry for entry in scores if entry[1] > 0 and entry[1] >= min_gain),
+                   key=lambda entry: entry[:3], default=None)
+        if best is None:
             break
-        selected.append(dict(best, gain=gain, density=density))
-        pool.remove(best)
-        total += best["weight"]
+        density, gain, _, row = best
+        selected.append(dict(row, gain=gain, density=density))
+        pool.remove(row)
+        total += row["weight"]
         n += 1
-        available -= best["size"]
+        available -= row["size"]
     return selected
